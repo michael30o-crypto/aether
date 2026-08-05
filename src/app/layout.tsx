@@ -20,6 +20,7 @@ const NAV = [
   { href: "/signals", label: "Signals", icon: "◉" },
   { href: "/intel", label: "Intelligence", icon: "◎" },
   { href: "/contacts", label: "Contacts", icon: "▥" },
+  { href: "/pipeline", label: "Pipeline", icon: "▤" },
 ];
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
@@ -48,18 +49,6 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
                 <span className="text-acc w-4 text-center">{n.icon}</span>
                 {n.label}
               </Link>
-            ))}
-            <div className="px-5 pt-4 pb-1 text-[10px] uppercase tracking-widest text-dim font-mono">
-              coming online
-            </div>
-            {["Pipeline"].map((l) => (
-              <div
-                key={l}
-                className="flex items-center gap-3 px-5 py-2 text-sm text-dim cursor-not-allowed"
-              >
-                <span className="w-4 text-center">·</span>
-                {l}
-              </div>
             ))}
           </nav>
           <div className="px-5 py-4 border-t border-line text-xs text-mut">

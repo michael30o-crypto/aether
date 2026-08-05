@@ -1,5 +1,6 @@
 import { desc } from "drizzle-orm";
 import { db, schema } from "@/db";
+import { createDeal } from "../pipeline/actions";
 
 export const dynamic = "force-dynamic";
 
@@ -32,8 +33,8 @@ export default async function Contacts() {
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-line text-left text-[11px] uppercase tracking-wider text-mut">
-                {["Name", "Kind", "Location", "Verification", "Notes", "Added"].map((h) => (
-                  <th key={h} className="px-4 py-3 font-medium">
+                {["Name", "Kind", "Location", "Verification", "Notes", "Added", ""].map((h, i) => (
+                  <th key={i} className="px-4 py-3 font-medium">
                     {h}
                   </th>
                 ))}
@@ -66,6 +67,18 @@ export default async function Contacts() {
                   </td>
                   <td className="px-4 py-2.5 font-mono text-dim text-xs">
                     {c.createdAt.toISOString().slice(0, 10)}
+                  </td>
+                  <td className="px-4 py-2.5">
+                    <form action={createDeal}>
+                      <input type="hidden" name="contactId" value={c.id} />
+                      <button
+                        type="submit"
+                        className="rounded border border-line bg-panel2 px-2 py-1 text-[11px] text-mut hover:text-ink hover:border-acc/40 transition-colors"
+                        title="Open a deal with this contact"
+                      >
+                        + Deal
+                      </button>
+                    </form>
                   </td>
                 </tr>
               ))}
