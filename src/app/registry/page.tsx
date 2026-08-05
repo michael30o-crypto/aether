@@ -1,6 +1,6 @@
 import { and, eq, ilike, sql, type SQL } from "drizzle-orm";
 import { db, schema } from "@/db";
-import { addToContacts } from "./actions";
+import { addToContacts, addToWatch } from "./actions";
 
 export const dynamic = "force-dynamic";
 
@@ -37,6 +37,7 @@ async function search(params: Search) {
       city: schema.faaRegistrations.city,
       state: schema.faaRegistrations.state,
       lastActionDate: schema.faaRegistrations.lastActionDate,
+      modeSCodeHex: schema.faaRegistrations.modeSCodeHex,
       make: schema.faaAircraftRef.make,
       model: schema.faaAircraftRef.model,
     })
@@ -158,16 +159,30 @@ export default async function Registry({
                     {fmtDate(r.lastActionDate)}
                   </td>
                   <td className="px-4 py-2.5">
-                    <form action={addToContacts}>
-                      <input type="hidden" name="nNumber" value={r.nNumber} />
-                      <button
-                        type="submit"
-                        className="rounded border border-good/40 px-2.5 py-1 text-xs text-good hover:bg-good/10 transition-colors"
-                      >
-                        + Contact
-                      </button>
-                    </form>
+                    <div className="flex gap-1.5">
+                      <form action={addToContacts}>
+                        <input type="hidden" name="nNumber" value={r.nNumber} />
+                        <button
+                          type="submit"
+                          className="rounded border border-good/40 px-2.5 py-1 text-xs text-good hover:bg-good/10 transition-colors"
+                        >
+                          + Contact
+                        </button>
+                      </form>
+                      {r.modeSCodeHex && (
+                        <form action={addToWatch}>
+                          <input type="hidden" name="nNumber" value={r.nNumber} />
+                          <button
+                            type="submit"
+                            className="rounded border border-acc/40 px-2.5 py-1 text-xs text-acc2 hover:bg-acc/10 transition-colors"
+                          >
+                            ◉ Watch
+                          </button>
+                        </form>
+                      )}
+                    </div>
                   </td>
+
                 </tr>
               ))}
             </tbody>

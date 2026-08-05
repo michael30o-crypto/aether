@@ -9,7 +9,8 @@
     "lint": "eslint",
     "db:push": "drizzle-kit push",
     "db:seed": "tsx scripts/seed.ts",
-    "ingest:faa": "tsx scripts/ingest-faa.ts"
+    "ingest:faa": "tsx scripts/ingest-faa.ts",
+    "sync:flights": "tsx scripts/sync-flights.ts"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.5.4",

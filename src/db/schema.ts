@@ -129,6 +129,48 @@ export const faaRegistrations = pgTable(
   ],
 );
 
+// ============================================================
+// MODULE 02 — Flight activity signals.
+// Watched aircraft + observed activity. Utilization drop-off is
+// the #1 "owner may be ready to sell" prospecting signal.
+// ============================================================
+
+export const aircraftWatch = pgTable(
+  "aircraft_watch",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id),
+    nNumber: text("n_number").notNull(),
+    icao24: text("icao24").notNull(), // Mode S hex, lowercase — ADS-B key
+    label: text("label"), // e.g. "GULFSTREAM G550 · S/N 5436"
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+  },
+  (t) => [
+    index("watch_org_idx").on(t.organizationId),
+    index("watch_icao_idx").on(t.icao24),
+  ],
+);
+
+// Observed flight activity per airframe. Two sources:
+//  - "opensky-live": anonymous state pings, merged into flight windows
+//  - "opensky-history": backfilled flights (requires free OpenSky OAuth creds)
+export const flightActivity = pgTable(
+  "flight_activity",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    icao24: text("icao24").notNull(),
+    firstSeen: timestamp("first_seen").notNull(),
+    lastSeen: timestamp("last_seen").notNull(),
+    callsign: text("callsign"),
+    depAirport: text("dep_airport"),
+    arrAirport: text("arr_airport"),
+    source: text("source").notNull(), // opensky-live | opensky-history
+  },
+  (t) => [index("activity_icao_idx").on(t.icao24, t.lastSeen)],
+);
+
 // Provenance log — what data came from where, when.
 export const ingestRuns = pgTable("ingest_runs", {
   id: uuid("id").primaryKey().defaultRandom(),
