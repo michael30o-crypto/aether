@@ -1,0 +1,141 @@
+import {
+  pgTable,
+  text,
+  uuid,
+  integer,
+  bigint,
+  timestamp,
+  index,
+} from "drizzle-orm/pg-core";
+
+// ============================================================
+// TENANT TABLES — organization_id on every row from migration #1.
+// Launch single-tenant, but the schema never has to change.
+// ============================================================
+
+export const organizations = pgTable("organizations", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  name: text("name").notNull(),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+});
+
+export const users = pgTable("users", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  organizationId: uuid("organization_id")
+    .notNull()
+    .references(() => organizations.id),
+  email: text("email").notNull().unique(),
+  name: text("name").notNull(),
+  role: text("role").notNull().default("member"), // owner | admin | member
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+});
+
+export const contacts = pgTable(
+  "contacts",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id),
+    name: text("name").notNull(),
+    company: text("company"),
+    email: text("email"),
+    phone: text("phone"),
+    kind: text("kind").notNull().default("owner"), // owner | operator | broker | buyer
+    // Provenance: what makes this contact "verified".
+    verifiedSource: text("verified_source"), // e.g. "FAA registry"
+    registryNNumber: text("registry_n_number"), // link back to faa_registrations
+    street: text("street"),
+    city: text("city"),
+    state: text("state"),
+    country: text("country"),
+    notes: text("notes"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+  },
+  (t) => [index("contacts_org_idx").on(t.organizationId)],
+);
+
+export const deals = pgTable(
+  "deals",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id),
+    title: text("title").notNull(),
+    aircraft: text("aircraft"),
+    stage: text("stage").notNull().default("lead"), // lead | qualified | offer | diligence | closing
+    valueUsd: bigint("value_usd", { mode: "number" }),
+    contactId: uuid("contact_id").references(() => contacts.id),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  },
+  (t) => [index("deals_org_idx").on(t.organizationId)],
+);
+
+// ============================================================
+// REFERENCE DATA — global, shared across tenants.
+// Source: FAA Civil Aircraft Registry (public, refreshed daily).
+// Every row carries provenance via ingest_runs.
+// ============================================================
+
+// ACFTREF.txt — manufacturer/model code lookup
+export const faaAircraftRef = pgTable(
+  "faa_aircraft_ref",
+  {
+    code: text("code").primaryKey(), // MFR MDL CODE
+    make: text("make").notNull(),
+    model: text("model").notNull(),
+    typeAircraft: text("type_aircraft"), // 4/5=fixed wing, 6=rotorcraft...
+    typeEngine: text("type_engine"), // 4=turbojet, 5=turbofan...
+    category: text("category"),
+    numEngines: integer("num_engines"),
+    numSeats: integer("num_seats"),
+    weightClass: text("weight_class"),
+    cruisingSpeed: integer("cruising_speed"),
+  },
+  (t) => [index("faa_ref_make_idx").on(t.make)],
+);
+
+// MASTER.txt — active registrations. Serial number is the durable key
+// for an airframe; the N-number is just its current registration.
+export const faaRegistrations = pgTable(
+  "faa_registrations",
+  {
+    nNumber: text("n_number").primaryKey(),
+    serialNumber: text("serial_number").notNull(),
+    mfrMdlCode: text("mfr_mdl_code").notNull(),
+    yearMfr: integer("year_mfr"),
+    registrantType: text("registrant_type"), // 1=Individual 3=Corp 7=LLC ...
+    registrantName: text("registrant_name"),
+    street: text("street"),
+    street2: text("street2"),
+    city: text("city"),
+    state: text("state"),
+    zipCode: text("zip_code"),
+    country: text("country"),
+    lastActionDate: text("last_action_date"), // YYYYMMDD as published
+    certIssueDate: text("cert_issue_date"),
+    airworthinessDate: text("airworthiness_date"),
+    expirationDate: text("expiration_date"),
+    statusCode: text("status_code"),
+    modeSCodeHex: text("mode_s_code_hex"),
+  },
+  (t) => [
+    index("faa_reg_mfr_idx").on(t.mfrMdlCode),
+    index("faa_reg_name_idx").on(t.registrantName),
+    index("faa_reg_state_idx").on(t.state),
+    index("faa_reg_serial_idx").on(t.serialNumber),
+  ],
+);
+
+// Provenance log — what data came from where, when.
+export const ingestRuns = pgTable("ingest_runs", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  source: text("source").notNull(), // "faa-registry"
+  status: text("status").notNull().default("running"), // running | ok | failed
+  rowCount: integer("row_count"),
+  note: text("note"),
+  startedAt: timestamp("started_at").notNull().defaultNow(),
+  finishedAt: timestamp("finished_at"),
+});

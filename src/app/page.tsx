@@ -1,69 +1,101 @@
-import Image from "next/image";
+import Link from "next/link";
+import { desc, sql } from "drizzle-orm";
+import { db, schema } from "@/db";
 
-export default function Home() {
+export const dynamic = "force-dynamic";
+
+async function getStats() {
+  try {
+    const [regs] = await db
+      .select({ n: sql<number>`count(*)::int` })
+      .from(schema.faaRegistrations);
+    const [models] = await db
+      .select({ n: sql<number>`count(*)::int` })
+      .from(schema.faaAircraftRef);
+    const [contacts] = await db
+      .select({ n: sql<number>`count(*)::int` })
+      .from(schema.contacts);
+    const [lastRun] = await db
+      .select()
+      .from(schema.ingestRuns)
+      .orderBy(desc(schema.ingestRuns.startedAt))
+      .limit(1);
+    const [org] = await db.select().from(schema.organizations).limit(1);
+    return { regs: regs.n, models: models.n, contacts: contacts.n, lastRun, org };
+  } catch {
+    return null;
+  }
+}
+
+export default async function Dashboard() {
+  const stats = await getStats();
+
+  if (!stats) {
+    return (
+      <div className="max-w-lg mx-auto mt-24 rounded-lg border border-line bg-panel p-8">
+        <h1 className="font-mono text-acc mb-3">Database not initialized</h1>
+        <ol className="text-sm text-mut space-y-2 list-decimal list-inside font-mono">
+          <li>npm run db:push</li>
+          <li>npm run db:seed</li>
+          <li>npm run ingest:faa</li>
+        </ol>
+      </div>
+    );
+  }
+
+  const cards = [
+    { label: "Registrations on file", value: stats.regs.toLocaleString(), sub: "FAA civil registry" },
+    { label: "Aircraft models", value: stats.models.toLocaleString(), sub: "reference data" },
+    { label: "Verified contacts", value: stats.contacts.toLocaleString(), sub: "with provenance" },
+    {
+      label: "Last registry sync",
+      value: stats.lastRun
+        ? stats.lastRun.status === "ok"
+          ? stats.lastRun.startedAt.toISOString().slice(0, 10)
+          : stats.lastRun.status
+        : "never",
+      sub: stats.lastRun?.note ?? "run npm run ingest:faa",
+    },
+  ];
+
   return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert h-5 w-[100px]"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the{" "}
-            <code className="rounded bg-black/[.06] px-1.5 py-0.5 font-mono text-[0.9em] dark:bg-white/[.08]">
-              page.tsx
-            </code>{" "}
-            file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
+    <div>
+      <div className="flex items-baseline justify-between mb-6">
+        <h1 className="text-xl font-semibold">Dashboard</h1>
+        <span className="text-xs text-dim font-mono">
+          {stats.org?.name ?? "no organization"} · live data
+        </span>
+      </div>
+
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
+        {cards.map((c) => (
+          <div key={c.label} className="rounded-lg border border-line bg-panel p-5">
+            <div className="text-[11px] uppercase tracking-wider text-mut mb-2">
+              {c.label}
+            </div>
+            <div className="text-2xl font-mono text-ink">{c.value}</div>
+            <div className="text-xs text-dim mt-1">{c.sub}</div>
+          </div>
+        ))}
+      </div>
+
+      <div className="rounded-lg border border-line bg-panel p-6 max-w-2xl">
+        <div className="text-[11px] uppercase tracking-wider text-acc mb-3 font-mono">
+          Module 01 — Verified ownership
         </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert h-[14px] w-4"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={14}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
-        </div>
-      </main>
+        <p className="text-sm text-mut leading-relaxed mb-4">
+          Every contact in ALTIMETER traces back to a source. The FAA Civil
+          Aircraft Registry is loaded locally, refreshed on demand, and every
+          owner record carries its registration, serial number, and last
+          action date. No guessed emails, no stale lists.
+        </p>
+        <Link
+          href="/registry"
+          className="inline-block rounded border border-acc/40 bg-acc/10 px-4 py-2 text-sm text-acc2 hover:bg-acc/20 transition-colors"
+        >
+          Search the registry →
+        </Link>
+      </div>
     </div>
   );
 }

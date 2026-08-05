@@ -24,6 +24,9 @@
 .DS_Store
 *.pem
 
+# embedded postgres data
+/pgdata
+
 # debug
 npm-debug.log*
 yarn-debug.log*
