@@ -18,6 +18,7 @@ const NAV = [
   { href: "/", label: "Dashboard", icon: "◆" },
   { href: "/registry", label: "Registry", icon: "✈" },
   { href: "/signals", label: "Signals", icon: "◉" },
+  { href: "/intel", label: "Intelligence", icon: "◎" },
   { href: "/contacts", label: "Contacts", icon: "▥" },
 ];
 
@@ -51,7 +52,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
             <div className="px-5 pt-4 pb-1 text-[10px] uppercase tracking-widest text-dim font-mono">
               coming online
             </div>
-            {["Pipeline", "Intelligence"].map((l) => (
+            {["Pipeline"].map((l) => (
               <div
                 key={l}
                 className="flex items-center gap-3 px-5 py-2 text-sm text-dim cursor-not-allowed"

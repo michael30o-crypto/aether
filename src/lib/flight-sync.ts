@@ -1,4 +1,4 @@
-import { and, eq, gte, inArray, sql } from "drizzle-orm";
+import { and, eq, gte, ilike, inArray, sql } from "drizzle-orm";
 import { db, schema } from "@/db";
 
 /**
@@ -321,4 +321,89 @@ export async function fleetStats() {
     })
     .from(schema.flightActivity);
   return row;
+}
+
+export type MarketRow = {
+  icao24: string;
+  nNumber: string;
+  registrantName: string | null;
+  registrantType: string | null;
+  regState: string | null;
+  make: string | null;
+  model: string | null;
+  sessions: number;
+  lastSeenEpoch: number;
+  daysQuiet: number;
+};
+
+/**
+ * Market scan — the payoff of full-sky syncing. Joins accumulated flight
+ * activity against the FAA registry so you can ask, across the ENTIRE fleet:
+ *   active → "who is flying right now, and who owns it?"
+ *   quiet  → "who used to fly but has gone silent?" (sell-side leads)
+ */
+export async function marketScan(opts: {
+  mode: "active" | "quiet";
+  make?: string;
+  model?: string;
+  state?: string;
+  quietDays?: number;
+}): Promise<MarketRow[]> {
+  const reg = schema.faaRegistrations;
+  const ref = schema.faaAircraftRef;
+  const fa = schema.flightActivity;
+
+  const conds = [];
+  if (opts.make) conds.push(ilike(ref.make, `%${opts.make}%`));
+  if (opts.model) conds.push(ilike(ref.model, `%${opts.model}%`));
+  if (opts.state) conds.push(eq(reg.state, opts.state.toUpperCase()));
+
+  const quietDays = Math.max(1, Math.min(365, opts.quietDays ?? 21));
+  const lastSeen = sql`max(${fa.lastSeen})`;
+
+  const rows = await db
+    .select({
+      icao24: fa.icao24,
+      nNumber: reg.nNumber,
+      registrantName: reg.registrantName,
+      registrantType: reg.registrantType,
+      regState: reg.state,
+      make: ref.make,
+      model: ref.model,
+      sessions: sql<number>`count(*)::int`,
+      lastSeenEpoch: sql<number>`extract(epoch from max(${fa.lastSeen}))::double precision`,
+    })
+    .from(fa)
+    .innerJoin(reg, eq(sql`lower(${reg.modeSCodeHex})`, fa.icao24))
+    .leftJoin(ref, eq(ref.code, reg.mfrMdlCode))
+    .where(conds.length > 0 ? and(...conds) : undefined)
+    .groupBy(
+      fa.icao24,
+      reg.nNumber,
+      reg.registrantName,
+      reg.registrantType,
+      reg.state,
+      ref.make,
+      ref.model,
+    )
+    .having(
+      opts.mode === "active"
+        ? sql`${lastSeen} > now() - interval '24 hours'`
+        : sql`${lastSeen} < now() - make_interval(days => ${quietDays})`,
+    )
+    .orderBy(
+      opts.mode === "active"
+        ? sql`count(*) desc, max(${fa.lastSeen}) desc`
+        : sql`max(${fa.lastSeen}) asc`,
+    )
+    .limit(100);
+
+  const nowEpoch = Date.now() / 1000;
+  return rows.map((r) => ({
+    ...r,
+    daysQuiet: Math.max(
+      0,
+      Math.floor((nowEpoch - r.lastSeenEpoch) / 86400),
+    ),
+  }));
 }
