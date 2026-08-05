@@ -1,15 +1,18 @@
-import { and, eq, gte, sql } from "drizzle-orm";
+import { and, eq, gte, inArray, sql } from "drizzle-orm";
 import { db, schema } from "@/db";
 
 /**
- * Flight activity sync — two layers:
+ * Flight activity sync — FULL-SKY mode.
  *
- * 1. LIVE (anonymous, always works): OpenSky /states/all filtered to watched
- *    airframes. Each observation is merged into an activity window, so the
- *    platform builds its own utilization history from day one.
+ * 1. LIVE (anonymous, always works): one OpenSky /states/all call returns
+ *    every aircraft transmitting worldwide (~8-10K at any moment). We join
+ *    that against the entire FAA registry locally (via Mode S hex) and log
+ *    activity for EVERY US-registered aircraft seen — not just the watchlist.
+ *    Run it on a schedule and the platform builds utilization history for the
+ *    whole market. "Which jets stopped flying?" becomes a database query.
  *
  * 2. HISTORY (optional): OpenSky /flights/aircraft backfills the last 30 days
- *    per airframe. Requires free OpenSky account credentials in
+ *    for WATCHED airframes. Requires free OpenSky account credentials in
  *    OPENSKY_CLIENT_ID / OPENSKY_CLIENT_SECRET. Verified Aug 2026: this
  *    endpoint returns 403 without auth.
  */
@@ -44,10 +47,9 @@ async function getToken(): Promise<string | null> {
   return json.access_token;
 }
 
-async function fetchLiveStates(icaos: string[]): Promise<LiveState[]> {
-  if (icaos.length === 0) return [];
-  const qs = icaos.map((i) => `icao24=${encodeURIComponent(i)}`).join("&");
-  const res = await fetch(`${API}/states/all?${qs}`);
+/** Fetch the entire live sky in one call (anonymous-friendly). */
+async function fetchFullSky(): Promise<LiveState[]> {
+  const res = await fetch(`${API}/states/all`);
   if (!res.ok) throw new Error(`OpenSky states failed: HTTP ${res.status}`);
   const json = (await res.json()) as { states: unknown[][] | null };
   return (json.states ?? []).map((s) => ({
@@ -57,33 +59,86 @@ async function fetchLiveStates(icaos: string[]): Promise<LiveState[]> {
   }));
 }
 
-async function recordLiveObservation(state: LiveState, now: Date) {
+function chunk<T>(arr: T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < arr.length; i += size) out.push(arr.slice(i, i + size));
+  return out;
+}
+
+/** Match live icao24s against the FAA registry (Mode S hex). */
+async function matchRegistry(icaos: string[]): Promise<Set<string>> {
+  const matched = new Set<string>();
+  for (const part of chunk(icaos, 2000)) {
+    const rows = await db
+      .select({
+        icao: sql<string>`lower(${schema.faaRegistrations.modeSCodeHex})`,
+      })
+      .from(schema.faaRegistrations)
+      .where(
+        inArray(sql`lower(${schema.faaRegistrations.modeSCodeHex})`, part),
+      );
+    for (const r of rows) matched.add(r.icao);
+  }
+  return matched;
+}
+
+/** Merge observations into activity sessions, in batches. */
+async function recordObservations(
+  states: LiveState[],
+  now: Date,
+): Promise<{ updated: number; created: number }> {
+  if (states.length === 0) return { updated: 0, created: 0 };
   const cutoff = new Date(now.getTime() - MERGE_WINDOW_MS);
-  const [open] = await db
-    .select()
-    .from(schema.flightActivity)
-    .where(
-      and(
-        eq(schema.flightActivity.icao24, state.icao24),
-        eq(schema.flightActivity.source, "opensky-live"),
-        gte(schema.flightActivity.lastSeen, cutoff),
-      ),
-    )
-    .limit(1);
-  if (open) {
+  const byIcao = new Map(states.map((s) => [s.icao24, s]));
+  const icaos = [...byIcao.keys()];
+
+  // Find open sessions (seen within the merge window) for these airframes.
+  const openIds: string[] = [];
+  const openIcaos = new Set<string>();
+  for (const part of chunk(icaos, 2000)) {
+    const rows = await db
+      .select({
+        id: schema.flightActivity.id,
+        icao24: schema.flightActivity.icao24,
+      })
+      .from(schema.flightActivity)
+      .where(
+        and(
+          eq(schema.flightActivity.source, "opensky-live"),
+          gte(schema.flightActivity.lastSeen, cutoff),
+          inArray(schema.flightActivity.icao24, part),
+        ),
+      );
+    for (const r of rows) {
+      if (!openIcaos.has(r.icao24)) {
+        openIcaos.add(r.icao24);
+        openIds.push(r.id);
+      }
+    }
+  }
+
+  // Extend open sessions.
+  for (const part of chunk(openIds, 2000)) {
     await db
       .update(schema.flightActivity)
-      .set({ lastSeen: now, callsign: state.callsign ?? open.callsign })
-      .where(eq(schema.flightActivity.id, open.id));
-  } else {
-    await db.insert(schema.flightActivity).values({
-      icao24: state.icao24,
-      firstSeen: now,
-      lastSeen: now,
-      callsign: state.callsign,
-      source: "opensky-live",
-    });
+      .set({ lastSeen: now })
+      .where(inArray(schema.flightActivity.id, part));
   }
+
+  // Open new sessions for the rest.
+  const fresh = icaos.filter((i) => !openIcaos.has(i));
+  for (const part of chunk(fresh, 500)) {
+    await db.insert(schema.flightActivity).values(
+      part.map((icao) => ({
+        icao24: icao,
+        firstSeen: now,
+        lastSeen: now,
+        callsign: byIcao.get(icao)?.callsign ?? null,
+        source: "opensky-live",
+      })),
+    );
+  }
+  return { updated: openIds.length, created: fresh.length };
 }
 
 async function backfillHistory(icao24: string, token: string): Promise<number> {
@@ -133,8 +188,11 @@ async function backfillHistory(icao24: string, token: string): Promise<number> {
 }
 
 export type SyncResult = {
+  skySeen: number;
+  registryMatched: number;
+  sessionsExtended: number;
+  sessionsOpened: number;
   watched: number;
-  liveSeen: number;
   historyFlights: number;
   historyEnabled: boolean;
 };
@@ -143,7 +201,7 @@ export async function syncFlights(): Promise<SyncResult> {
   const watched = await db
     .selectDistinct({ icao24: schema.aircraftWatch.icao24 })
     .from(schema.aircraftWatch);
-  const icaos = watched.map((w) => w.icao24);
+  const watchedIcaos = watched.map((w) => w.icao24);
   const now = new Date();
 
   const [run] = await db
@@ -152,20 +210,26 @@ export async function syncFlights(): Promise<SyncResult> {
     .returning();
 
   try {
-    const states = await fetchLiveStates(icaos);
-    for (const s of states) await recordLiveObservation(s, now);
+    // Full sky → join against the whole FAA registry locally.
+    const sky = await fetchFullSky();
+    const matched = await matchRegistry(sky.map((s) => s.icao24));
+    const usStates = sky.filter((s) => matched.has(s.icao24));
+    const { updated, created } = await recordObservations(usStates, now);
 
     const token = await getToken();
     let historyFlights = 0;
     if (token) {
-      for (const icao of icaos) {
+      for (const icao of watchedIcaos) {
         historyFlights += await backfillHistory(icao, token);
       }
     }
 
     const result: SyncResult = {
-      watched: icaos.length,
-      liveSeen: states.length,
+      skySeen: sky.length,
+      registryMatched: usStates.length,
+      sessionsExtended: updated,
+      sessionsOpened: created,
+      watched: watchedIcaos.length,
       historyFlights,
       historyEnabled: token !== null,
     };
@@ -173,9 +237,9 @@ export async function syncFlights(): Promise<SyncResult> {
       .update(schema.ingestRuns)
       .set({
         status: "ok",
-        rowCount: states.length + historyFlights,
+        rowCount: usStates.length + historyFlights,
         finishedAt: new Date(),
-        note: `${icaos.length} watched, ${states.length} live, ${historyFlights} history flights${token ? "" : " (history off: no OpenSky creds)"}`,
+        note: `${sky.length} in the sky, ${usStates.length} matched registry (${created} new sessions, ${updated} extended), ${historyFlights} history flights${token ? "" : " (history off: no OpenSky creds)"}`,
       })
       .where(eq(schema.ingestRuns.id, run.id));
     return result;
@@ -245,4 +309,16 @@ export async function computeSignals(orgId: string): Promise<AircraftSignal[]> {
       signal,
     };
   });
+}
+
+/** Whole-market coverage stats from full-sky syncs. */
+export async function fleetStats() {
+  const [row] = await db
+    .select({
+      seen24h: sql<number>`count(distinct ${schema.flightActivity.icao24}) filter (where ${schema.flightActivity.lastSeen} > now() - interval '24 hours')::int`,
+      seenTotal: sql<number>`count(distinct ${schema.flightActivity.icao24})::int`,
+      sessions: sql<number>`count(*)::int`,
+    })
+    .from(schema.flightActivity);
+  return row;
 }

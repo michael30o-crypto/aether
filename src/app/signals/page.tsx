@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { revalidatePath } from "next/cache";
 import { db, schema } from "@/db";
-import { computeSignals, syncFlights } from "@/lib/flight-sync";
+import { computeSignals, fleetStats, syncFlights } from "@/lib/flight-sync";
 import { addToContacts } from "../registry/actions";
 
 export const dynamic = "force-dynamic";
@@ -22,6 +22,7 @@ const SIGNAL_STYLE: Record<string, string> = {
 export default async function Signals() {
   const [org] = await db.select().from(schema.organizations).limit(1);
   const signals = org ? await computeSignals(org.id) : [];
+  const fleet = await fleetStats();
   const quiet = signals.filter((s) => s.signal === "GONE QUIET").length;
 
   return (
@@ -39,11 +40,13 @@ export default async function Signals() {
             type="submit"
             className="rounded border border-acc/40 bg-acc/10 px-4 py-2 text-sm text-acc2 hover:bg-acc/20 transition-colors"
           >
-            ◉ Sync now
+            ◉ Sync full sky
           </button>
         </form>
-        <span className="text-xs text-mut">
-          {signals.length} watched · {quiet} gone quiet
+        <span className="text-xs text-mut font-mono">
+          fleet radar: {fleet.seenTotal.toLocaleString()} registry aircraft
+          tracked · {fleet.seen24h.toLocaleString()} seen in 24h · watchlist:{" "}
+          {signals.length} ({quiet} gone quiet)
         </span>
         {!process.env.OPENSKY_CLIENT_ID && (
           <span className="text-xs text-dim font-mono">
