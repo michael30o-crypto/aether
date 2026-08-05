@@ -141,23 +141,88 @@ async function recordObservations(
   return { updated: openIds.length, created: fresh.length };
 }
 
-async function backfillHistory(icao24: string, token: string): Promise<number> {
-  const end = Math.floor(Date.now() / 1000);
-  const begin = end - 30 * 24 * 3600; // API max window: 30 days
-  const res = await fetch(
-    `${API}/flights/aircraft?icao24=${icao24}&begin=${begin}&end=${end}`,
-    { headers: { Authorization: `Bearer ${token}` } },
-  );
-  if (res.status === 404) return 0; // no flights in window
-  if (!res.ok) throw new Error(`OpenSky flights failed: HTTP ${res.status}`);
-  const flights = (await res.json()) as {
-    icao24: string;
+// OpenSky /flights/aircraft rejects windows of ~1 day or more (HTTP 400,
+// verified live — the docs' "2 days" is stale), and flight data only appears
+// after a nightly batch job. Credits are billed by calendar-day partitions:
+// a window inside one UTC day costs 4 credits, crossing a boundary costs 30.
+// So: walk UTC-day-aligned windows up to the last UTC midnight, remember how
+// far each aircraft is covered, stop the whole run on 429, and cap calls per
+// run so a 30-min auto-sync spends the daily quota gradually.
+const HISTORY_DAYS = 30;
+const HISTORY_CALL_BUDGET = 60; // per sync run (~240 credits of the 4000/day quota)
+const backfillCoveredThrough = new Map<string, number>();
+
+class RateLimitError extends Error {
+  constructor() {
+    super("OpenSky rate limit hit (429)");
+  }
+}
+
+async function backfillHistory(
+  icao24: string,
+  token: string,
+  budget: { calls: number },
+): Promise<number> {
+  const nowS = Math.floor(Date.now() / 1000);
+  const ceiling = nowS - (nowS % 86400); // last UTC midnight — no data beyond this
+  const covered = backfillCoveredThrough.get(icao24) ?? 0;
+  if (covered >= ceiling) return 0;
+
+  // Resume after the newest flight we already stored, else go back 30 days.
+  const [latest] = await db
+    .select({ lastSeen: sql<string | null>`max(${schema.flightActivity.lastSeen})` })
+    .from(schema.flightActivity)
+    .where(
+      and(
+        eq(schema.flightActivity.icao24, icao24),
+        eq(schema.flightActivity.source, "opensky-history"),
+      ),
+    );
+  const resumeFrom = latest?.lastSeen
+    ? Math.floor(new Date(latest.lastSeen).getTime() / 1000) + 1
+    : 0;
+  const from = Math.max(nowS - HISTORY_DAYS * 86400, resumeFrom, covered);
+  let day = from - (from % 86400); // align to UTC midnight → 4 credits per call
+
+  let added = 0;
+  while (day < ceiling) {
+    if (budget.calls <= 0) return added; // spend the rest next run
+    budget.calls--;
+    const end = Math.min(day + 86340, ceiling); // stay inside one UTC day
+    const res = await fetch(
+      `${API}/flights/aircraft?icao24=${icao24}&begin=${day}&end=${end}`,
+      { headers: { Authorization: `Bearer ${token}` } },
+    );
+    if (res.status === 429) throw new RateLimitError();
+    if (res.status !== 404) {
+      // 404 = no flights that day; anything else non-ok is a real failure
+      if (!res.ok) throw new Error(`OpenSky flights failed: HTTP ${res.status}`);
+      const flights = (await res.json()) as {
+        icao24: string;
+        firstSeen: number;
+        lastSeen: number;
+        callsign: string | null;
+        estDepartureAirport: string | null;
+        estArrivalAirport: string | null;
+      }[];
+      added += await storeHistoryFlights(icao24, flights);
+    }
+    day += 86400;
+    backfillCoveredThrough.set(icao24, Math.min(day, ceiling));
+  }
+  return added;
+}
+
+async function storeHistoryFlights(
+  icao24: string,
+  flights: {
     firstSeen: number;
     lastSeen: number;
     callsign: string | null;
     estDepartureAirport: string | null;
     estArrivalAirport: string | null;
-  }[];
+  }[],
+): Promise<number> {
   let added = 0;
   for (const f of flights) {
     const firstSeen = new Date(f.firstSeen * 1000);
@@ -218,9 +283,18 @@ export async function syncFlights(): Promise<SyncResult> {
 
     const token = await getToken();
     let historyFlights = 0;
+    let historyErrors = 0;
     if (token) {
+      const budget = { calls: HISTORY_CALL_BUDGET };
       for (const icao of watchedIcaos) {
-        historyFlights += await backfillHistory(icao, token);
+        try {
+          historyFlights += await backfillHistory(icao, token, budget);
+        } catch (err) {
+          // History is best-effort — never let it kill live recording.
+          historyErrors++;
+          console.error(`[flight-sync] history backfill failed for ${icao}:`, err);
+          if (err instanceof RateLimitError) break; // quota gone — stop for this run
+        }
       }
     }
 
@@ -239,7 +313,7 @@ export async function syncFlights(): Promise<SyncResult> {
         status: "ok",
         rowCount: usStates.length + historyFlights,
         finishedAt: new Date(),
-        note: `${sky.length} in the sky, ${usStates.length} matched registry (${created} new sessions, ${updated} extended), ${historyFlights} history flights${token ? "" : " (history off: no OpenSky creds)"}`,
+        note: `${sky.length} in the sky, ${usStates.length} matched registry (${created} new sessions, ${updated} extended), ${historyFlights} history flights${historyErrors ? ` (${historyErrors} history errors)` : ""}${token ? "" : " (history off: no OpenSky creds)"}`,
       })
       .where(eq(schema.ingestRuns.id, run.id));
     return result;
