@@ -98,6 +98,11 @@ export default async function Pipeline() {
                       >
                         <div className="text-sm text-ink leading-snug">
                           {d.title}
+                          {daysSince(d.updatedAt) > 7 && d.stage !== "closing" && (
+                            <span className="ml-2 rounded border border-warn/40 px-1.5 py-px text-[9px] font-mono text-warn align-middle">
+                              STALE
+                            </span>
+                          )}
                         </div>
                         {d.aircraft && (
                           <div className="text-[11px] text-mut mt-1 leading-snug">

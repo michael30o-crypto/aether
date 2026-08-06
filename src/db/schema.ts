@@ -74,6 +74,33 @@ export const deals = pgTable(
 );
 
 // ============================================================
+// MODULE 05 — Prospecting. Call outcomes + follow-ups per contact.
+// The queue itself is computed live from signals; only the human
+// actions (calls made, follow-ups promised) need storage.
+// ============================================================
+
+export const callLogs = pgTable(
+  "call_logs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id),
+    contactId: uuid("contact_id")
+      .notNull()
+      .references(() => contacts.id),
+    outcome: text("outcome").notNull(), // connected | voicemail | no-answer | not-interested
+    note: text("note"),
+    followUpAt: timestamp("follow_up_at"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+  },
+  (t) => [
+    index("call_logs_org_idx").on(t.organizationId),
+    index("call_logs_contact_idx").on(t.contactId, t.createdAt),
+  ],
+);
+
+// ============================================================
 // REFERENCE DATA — global, shared across tenants.
 // Source: FAA Civil Aircraft Registry (public, refreshed daily).
 // Every row carries provenance via ingest_runs.

@@ -19,6 +19,7 @@ const NAV = [
   { href: "/registry", label: "Registry", icon: "✈" },
   { href: "/signals", label: "Signals", icon: "◉" },
   { href: "/intel", label: "Intelligence", icon: "◎" },
+  { href: "/prospect", label: "Prospecting", icon: "☎" },
   { href: "/contacts", label: "Contacts", icon: "▥" },
   { href: "/pipeline", label: "Pipeline", icon: "▤" },
 ];
