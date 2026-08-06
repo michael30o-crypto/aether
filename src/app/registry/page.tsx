@@ -140,7 +140,14 @@ export default async function Registry({
               )}
               {rows.map((r) => (
                 <tr key={r.nNumber} className="border-b border-line/50 hover:bg-panel2">
-                  <td className="px-4 py-2.5 font-mono text-acc">N{r.nNumber}</td>
+                  <td className="px-4 py-2.5 font-mono">
+                    <a
+                      href={`/registry/N${r.nNumber}`}
+                      className="text-acc hover:text-acc2 underline decoration-acc/30 underline-offset-2"
+                    >
+                      N{r.nNumber}
+                    </a>
+                  </td>
                   <td className="px-4 py-2.5">
                     {r.make} {r.model}
                   </td>

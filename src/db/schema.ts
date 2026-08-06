@@ -101,6 +101,90 @@ export const callLogs = pgTable(
 );
 
 // ============================================================
+// MODULE 06 — Clients (buy-side). A buyer's want-list is matched
+// live against the registry + accumulated quiet signals.
+// ============================================================
+
+export const clients = pgTable(
+  "clients",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id),
+    name: text("name").notNull(),
+    company: text("company"),
+    budgetUsd: bigint("budget_usd", { mode: "number" }),
+    wantMake: text("want_make"),
+    wantModel: text("want_model"),
+    statePref: text("state_pref"),
+    notes: text("notes"),
+    status: text("status").notNull().default("active"), // active | paused
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+  },
+  (t) => [index("clients_org_idx").on(t.organizationId)],
+);
+
+// ============================================================
+// MODULE 09 — Outreach sequences. Multi-touch plans (call/email/
+// letter) with due steps that surface in the prospecting queue.
+// ============================================================
+
+export const sequences = pgTable(
+  "sequences",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id),
+    name: text("name").notNull(),
+    description: text("description"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+  },
+  (t) => [index("sequences_org_idx").on(t.organizationId)],
+);
+
+export const sequenceSteps = pgTable(
+  "sequence_steps",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    sequenceId: uuid("sequence_id")
+      .notNull()
+      .references(() => sequences.id),
+    stepNo: integer("step_no").notNull(), // 1-based
+    kind: text("kind").notNull(), // call | email | letter
+    daysAfter: integer("days_after").notNull().default(0), // days after previous step
+    template: text("template"), // rendered with {name} {aircraft} {company}
+  },
+  (t) => [index("seq_steps_seq_idx").on(t.sequenceId, t.stepNo)],
+);
+
+export const sequenceEnrollments = pgTable(
+  "sequence_enrollments",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id),
+    sequenceId: uuid("sequence_id")
+      .notNull()
+      .references(() => sequences.id),
+    contactId: uuid("contact_id")
+      .notNull()
+      .references(() => contacts.id),
+    currentStep: integer("current_step").notNull().default(1),
+    nextDueAt: timestamp("next_due_at").notNull(),
+    status: text("status").notNull().default("active"), // active | done | stopped
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    index("seq_enroll_org_idx").on(t.organizationId, t.status),
+    index("seq_enroll_contact_idx").on(t.contactId),
+  ],
+);
+
+// ============================================================
 // REFERENCE DATA — global, shared across tenants.
 // Source: FAA Civil Aircraft Registry (public, refreshed daily).
 // Every row carries provenance via ingest_runs.
@@ -153,6 +237,33 @@ export const faaRegistrations = pgTable(
     index("faa_reg_name_idx").on(t.registrantName),
     index("faa_reg_state_idx").on(t.state),
     index("faa_reg_serial_idx").on(t.serialNumber),
+  ],
+);
+
+// DEREG.txt — cancelled/expired registrations. Same airframe = same serial
+// number + model code, so these rows ARE the ownership history of every
+// aircraft still flying today (MODULE 07).
+export const faaDereg = pgTable(
+  "faa_dereg",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    nNumber: text("n_number").notNull(),
+    serialNumber: text("serial_number").notNull(),
+    mfrMdlCode: text("mfr_mdl_code").notNull(),
+    yearMfr: integer("year_mfr"),
+    registrantName: text("registrant_name"),
+    street: text("street"),
+    city: text("city"),
+    state: text("state"),
+    country: text("country"),
+    airworthinessDate: text("air_worth_date"),
+    cancelDate: text("cancel_date"), // YYYYMMDD — when this registration ended
+    statusCode: text("status_code"),
+    modeSCodeHex: text("mode_s_code_hex"),
+  },
+  (t) => [
+    index("faa_dereg_serial_idx").on(t.serialNumber, t.mfrMdlCode),
+    index("faa_dereg_n_idx").on(t.nNumber),
   ],
 );
 

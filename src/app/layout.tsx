@@ -20,6 +20,8 @@ const NAV = [
   { href: "/signals", label: "Signals", icon: "◉" },
   { href: "/intel", label: "Intelligence", icon: "◎" },
   { href: "/prospect", label: "Prospecting", icon: "☎" },
+  { href: "/sequences", label: "Sequences", icon: "⧗" },
+  { href: "/clients", label: "Clients", icon: "▣" },
   { href: "/contacts", label: "Contacts", icon: "▥" },
   { href: "/pipeline", label: "Pipeline", icon: "▤" },
 ];

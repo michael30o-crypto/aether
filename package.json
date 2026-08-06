@@ -10,6 +10,8 @@
     "db:push": "drizzle-kit push",
     "db:seed": "tsx scripts/seed.ts",
     "ingest:faa": "tsx scripts/ingest-faa.ts",
+    "ingest:dereg": "tsx scripts/ingest-dereg.ts",
+    "seed:sequences": "tsx scripts/seed-sequences.ts",
     "sync:flights": "tsx scripts/sync-flights.ts"
   },
   "dependencies": {

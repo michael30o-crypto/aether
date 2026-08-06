@@ -3,6 +3,7 @@
 import { eq } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { db, schema } from "@/db";
+import { autoAdvanceCallStep } from "@/lib/sequences";
 
 const OUTCOMES = ["connected", "voicemail", "no-answer", "not-interested"] as const;
 
@@ -35,5 +36,9 @@ export async function logCall(formData: FormData) {
     followUpAt,
   });
 
+  // Module 09: logging a call completes any due call-step for this contact.
+  await autoAdvanceCallStep(contactId);
+
   revalidatePath("/prospect");
+  revalidatePath("/sequences");
 }

@@ -56,7 +56,19 @@ export default async function Contacts() {
                     {c.verifiedSource ? (
                       <span className="text-xs text-good font-mono">
                         ✓ {c.verifiedSource}
-                        {c.registryNNumber ? ` · N${c.registryNNumber}` : ""}
+                        {c.registryNNumber ? (
+                          <>
+                            {" · "}
+                            <a
+                              href={`/registry/N${c.registryNNumber}`}
+                              className="text-acc hover:text-acc2"
+                            >
+                              N{c.registryNNumber}
+                            </a>
+                          </>
+                        ) : (
+                          ""
+                        )}
                       </span>
                     ) : (
                       <span className="text-xs text-dim">unverified</span>

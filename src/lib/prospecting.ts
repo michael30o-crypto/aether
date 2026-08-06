@@ -1,15 +1,17 @@
 import { desc, eq, inArray, sql } from "drizzle-orm";
 import { db, schema } from "@/db";
 import { computeSignals } from "@/lib/flight-sync";
+import { dueSteps, type DueStep } from "@/lib/sequences";
 
 // ============================================================
 // MODULE 05 — Prospecting queue.
 // "Who do I call today, and why?" — computed live, never stored.
 // Rank order:
 //   1. Follow-ups due (a promise to a human beats any signal)
-//   2. GONE QUIET watched aircraft (strongest sell-side signal)
-//   3. SLOWING watched aircraft
-//   4. Contacts never called (first touch)
+//   2. Sequence steps due (planned touches — Module 09)
+//   3. GONE QUIET watched aircraft (strongest sell-side signal)
+//   4. SLOWING watched aircraft
+//   5. Contacts never called (first touch)
 // Contacts whose last outcome is "not-interested" are excluded
 // unless a follow-up was explicitly scheduled.
 // ============================================================
@@ -21,24 +23,27 @@ export type QueueRow = {
   aircraft: string | null;
   location: string | null;
   reason: string;
-  priority: "FOLLOW-UP" | "GONE QUIET" | "SLOWING" | "FIRST TOUCH";
+  priority: "FOLLOW-UP" | "SEQUENCE" | "GONE QUIET" | "SLOWING" | "FIRST TOUCH";
   lastCall: { outcome: string; note: string | null; at: Date } | null;
+  seq: DueStep | null; // set for SEQUENCE rows — carries kind + draft text
 };
 
 const PRIORITY_ORDER: QueueRow["priority"][] = [
   "FOLLOW-UP",
+  "SEQUENCE",
   "GONE QUIET",
   "SLOWING",
   "FIRST TOUCH",
 ];
 
 export async function buildCallQueue(orgId: string): Promise<QueueRow[]> {
-  const [contacts, signals] = await Promise.all([
+  const [contacts, signals, seqDue] = await Promise.all([
     db
       .select()
       .from(schema.contacts)
       .where(eq(schema.contacts.organizationId, orgId)),
     computeSignals(orgId),
+    dueSteps(orgId),
   ]);
 
   // Latest call per contact (small N — org contacts only).
@@ -85,8 +90,30 @@ export async function buildCallQueue(orgId: string): Promise<QueueRow[]> {
           : "follow-up due today",
       priority: "FOLLOW-UP",
       lastCall: fmtLast(last),
+      seq: null,
     });
     queued.add(c.id);
+  }
+
+  // 2. Sequence steps due (skip contacts already queued via follow-up —
+  // an explicit promise outranks a scheduled touch).
+  for (const s of seqDue) {
+    if (queued.has(s.contactId)) continue;
+    const contact = contacts.find((c) => c.id === s.contactId);
+    rows.push({
+      contactId: s.contactId,
+      nNumber: s.nNumber,
+      name: s.contactName,
+      aircraft: s.aircraft,
+      location: contact ? locationOf(contact) : null,
+      reason: `${s.sequenceName} — step ${s.stepNo}/${s.totalSteps} (${s.kind})${
+        s.daysOverdue > 0 ? ` · ${s.daysOverdue}d overdue` : ""
+      }`,
+      priority: "SEQUENCE",
+      lastCall: fmtLast(lastCall.get(s.contactId)),
+      seq: s,
+    });
+    queued.add(s.contactId);
   }
 
   // 2/3. Quiet watched aircraft → their owner (contact if promoted).
@@ -106,6 +133,7 @@ export async function buildCallQueue(orgId: string): Promise<QueueRow[]> {
         reason: `${s.label ?? `N${s.nNumber}`} quiet for ${s.daysQuiet}d (${s.activity30d} flights in 30d)`,
         priority: s.signal,
         lastCall: fmtLast(last),
+        seq: null,
       });
       queued.add(contact.id);
     } else {
@@ -125,6 +153,7 @@ export async function buildCallQueue(orgId: string): Promise<QueueRow[]> {
         reason: `${s.label ?? `N${s.nNumber}`} quiet for ${s.daysQuiet}d — owner not in contacts yet`,
         priority: s.signal,
         lastCall: null,
+        seq: null,
       });
     }
   }
@@ -141,6 +170,7 @@ export async function buildCallQueue(orgId: string): Promise<QueueRow[]> {
       reason: `never contacted${c.verifiedSource ? ` · verified via ${c.verifiedSource}` : ""}`,
       priority: "FIRST TOUCH",
       lastCall: null,
+      seq: null,
     });
     queued.add(c.id);
   }

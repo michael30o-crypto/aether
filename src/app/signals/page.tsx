@@ -90,7 +90,14 @@ export default async function Signals() {
                 .map((s) => (
                   <tr key={s.watchId} className="border-b border-line/50 hover:bg-panel2">
                     <td className="px-4 py-2.5">{s.label ?? "—"}</td>
-                    <td className="px-4 py-2.5 font-mono text-acc">N{s.nNumber}</td>
+                    <td className="px-4 py-2.5 font-mono">
+                      <a
+                        href={`/registry/N${s.nNumber}`}
+                        className="text-acc hover:text-acc2 underline decoration-acc/30 underline-offset-2"
+                      >
+                        N{s.nNumber}
+                      </a>
+                    </td>
                     <td className="px-4 py-2.5 font-mono text-dim">{s.icao24}</td>
                     <td className="px-4 py-2.5 font-mono text-mut">
                       {s.lastSeen ? s.lastSeen.toISOString().slice(0, 16).replace("T", " ") : "—"}

@@ -191,8 +191,13 @@ export default async function Intel({
                   <td className="px-4 py-2.5 text-mut max-w-56 truncate">
                     {r.make ? `${r.make} ${r.model}` : "—"}
                   </td>
-                  <td className="px-4 py-2.5 font-mono text-acc2">
-                    N{r.nNumber}
+                  <td className="px-4 py-2.5 font-mono">
+                    <a
+                      href={`/registry/N${r.nNumber}`}
+                      className="text-acc2 hover:text-acc underline decoration-acc/30 underline-offset-2"
+                    >
+                      N{r.nNumber}
+                    </a>
                   </td>
                   <td className="px-4 py-2.5 text-mut">{r.regState ?? "—"}</td>
                   <td className="px-4 py-2.5 font-mono text-mut">

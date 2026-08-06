@@ -3,12 +3,14 @@ import { db, schema } from "@/db";
 import { buildCallQueue, prospectStats, recentCalls } from "@/lib/prospecting";
 import { addToContacts } from "../registry/actions";
 import { createDeal } from "../pipeline/actions";
+import { advanceStep } from "../sequences/actions";
 import { logCall } from "./actions";
 
 export const dynamic = "force-dynamic";
 
 const PRIORITY_STYLE: Record<string, string> = {
   "FOLLOW-UP": "text-acc border-acc/40",
+  SEQUENCE: "text-acc2 border-acc/30",
   "GONE QUIET": "text-bad border-bad/40",
   SLOWING: "text-warn border-warn/40",
   "FIRST TOUCH": "text-mut border-line",
@@ -91,9 +93,48 @@ export default async function Prospect() {
                   </td>
                   <td className="px-3 py-3 text-mut text-xs max-w-56 leading-snug">
                     {q.reason}
+                    {q.seq && (
+                      <details className="mt-1.5">
+                        <summary className="cursor-pointer text-acc hover:text-acc2 text-[11px]">
+                          {q.seq.kind === "call" ? "call script" : `${q.seq.kind} draft`} ▾
+                        </summary>
+                        <pre className="mt-1.5 whitespace-pre-wrap rounded border border-line bg-panel2 p-2 text-[11px] leading-relaxed text-ink font-sans">
+                          {q.seq.rendered || "(no template)"}
+                        </pre>
+                        {q.seq.kind !== "call" && (
+                          <form action={advanceStep} className="mt-1.5">
+                            <input
+                              type="hidden"
+                              name="enrollmentId"
+                              value={q.seq.enrollmentId}
+                            />
+                            <button
+                              type="submit"
+                              className="rounded border border-good/40 px-2 py-0.5 text-[11px] text-good hover:bg-good/10 transition-colors"
+                            >
+                              ✓ Mark sent
+                            </button>
+                          </form>
+                        )}
+                        {q.seq.kind === "call" && (
+                          <div className="mt-1 text-[10px] text-dim">
+                            logging the call below completes this step
+                          </div>
+                        )}
+                      </details>
+                    )}
                   </td>
                   <td className="px-3 py-3 text-mut text-xs max-w-48 leading-snug">
-                    {q.aircraft ?? "—"}
+                    {q.nNumber ? (
+                      <a
+                        href={`/registry/N${q.nNumber}`}
+                        className="text-acc hover:text-acc2"
+                      >
+                        {q.aircraft ?? `N${q.nNumber}`}
+                      </a>
+                    ) : (
+                      q.aircraft ?? "—"
+                    )}
                   </td>
                   <td className="px-3 py-3 text-xs">
                     {q.lastCall ? (
