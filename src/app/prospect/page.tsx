@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { db, schema } from "@/db";
-import { buildCallQueue, prospectStats } from "@/lib/prospecting";
+import { buildCallQueue, prospectStats, recentCalls } from "@/lib/prospecting";
 import { addToContacts } from "../registry/actions";
 import { createDeal } from "../pipeline/actions";
 import { logCall } from "./actions";
@@ -18,9 +18,10 @@ export default async function Prospect() {
   const [org] = await db.select().from(schema.organizations).limit(1);
   if (!org) throw new Error("No organization seeded. Run: npm run db:seed");
 
-  const [queue, stats] = await Promise.all([
+  const [queue, stats, called] = await Promise.all([
     buildCallQueue(org.id),
     prospectStats(org.id),
+    recentCalls(org.id),
   ]);
 
   return (
@@ -113,9 +114,13 @@ export default async function Prospect() {
                         <input type="hidden" name="contactId" value={q.contactId} />
                         <select
                           name="outcome"
-                          defaultValue="connected"
+                          defaultValue=""
+                          required
                           className="rounded border border-line bg-panel2 px-1.5 py-1 text-[11px] text-ink focus:border-acc/60 focus:outline-none"
                         >
+                          <option value="" disabled>
+                            outcome…
+                          </option>
                           <option value="connected">connected</option>
                           <option value="voicemail">voicemail</option>
                           <option value="no-answer">no answer</option>
@@ -170,6 +175,35 @@ export default async function Prospect() {
               ))}
             </tbody>
           </table>
+        </div>
+      )}
+
+      {called.length > 0 && (
+        <div className="mt-8">
+          <div className="text-[11px] uppercase tracking-wider text-mut font-mono mb-2">
+            Recently called · drops out of the queue until a signal or follow-up brings them back
+          </div>
+          <div className="rounded-lg border border-line bg-panel overflow-x-auto">
+            <table className="w-full text-sm">
+              <tbody>
+                {called.map((c) => (
+                  <tr key={c.id} className="border-b border-line/50 last:border-b-0">
+                    <td className="px-4 py-2 text-ink">{c.contactName}</td>
+                    <td className="px-4 py-2 font-mono text-xs text-mut">{c.outcome}</td>
+                    <td className="px-4 py-2 text-xs text-dim">
+                      {c.createdAt.toISOString().slice(0, 10)}
+                      {c.note ? ` · ${c.note}` : ""}
+                    </td>
+                    <td className="px-4 py-2 text-xs font-mono text-dim">
+                      {c.followUpAt
+                        ? `follow-up ${c.followUpAt.toISOString().slice(0, 10)}`
+                        : "no follow-up set"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
     </div>

@@ -164,3 +164,21 @@ export async function prospectStats(orgId: string) {
     .where(eq(schema.callLogs.organizationId, orgId));
   return row;
 }
+
+/** Last calls logged — so contacts never silently vanish from the page. */
+export async function recentCalls(orgId: string, limit = 15) {
+  return db
+    .select({
+      id: schema.callLogs.id,
+      outcome: schema.callLogs.outcome,
+      note: schema.callLogs.note,
+      followUpAt: schema.callLogs.followUpAt,
+      createdAt: schema.callLogs.createdAt,
+      contactName: schema.contacts.name,
+    })
+    .from(schema.callLogs)
+    .innerJoin(schema.contacts, eq(schema.callLogs.contactId, schema.contacts.id))
+    .where(eq(schema.callLogs.organizationId, orgId))
+    .orderBy(desc(schema.callLogs.createdAt))
+    .limit(limit);
+}
