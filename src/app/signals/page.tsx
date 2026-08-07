@@ -91,12 +91,18 @@ export default async function Signals() {
                   <tr key={s.watchId} className="border-b border-line/50 hover:bg-panel2">
                     <td className="px-4 py-2.5">{s.label ?? "—"}</td>
                     <td className="px-4 py-2.5 font-mono">
-                      <a
-                        href={`/registry/N${s.nNumber}`}
-                        className="text-acc hover:text-acc2 underline decoration-acc/30 underline-offset-2"
-                      >
-                        N{s.nNumber}
-                      </a>
+                      {/* FAA N-number suffixes start with a digit; foreign
+                          registrations (G-EGVA, VP-CML…) start with a letter. */}
+                      {/^[1-9]/.test(s.nNumber) ? (
+                        <a
+                          href={`/registry/N${s.nNumber}`}
+                          className="text-acc hover:text-acc2 underline decoration-acc/30 underline-offset-2"
+                        >
+                          N{s.nNumber}
+                        </a>
+                      ) : (
+                        <span className="text-acc2">{s.nNumber}</span>
+                      )}
                     </td>
                     <td className="px-4 py-2.5 font-mono text-dim">{s.icao24}</td>
                     <td className="px-4 py-2.5 font-mono text-mut">
@@ -112,7 +118,7 @@ export default async function Signals() {
                       </span>
                     </td>
                     <td className="px-4 py-2.5">
-                      {s.signal === "GONE QUIET" && (
+                      {s.signal === "GONE QUIET" && /^[1-9]/.test(s.nNumber) && (
                         <form action={addToContacts}>
                           <input type="hidden" name="nNumber" value={s.nNumber} />
                           <button

@@ -82,6 +82,19 @@ async function matchRegistry(icaos: string[]): Promise<Set<string>> {
   return matched;
 }
 
+/** Match live icao24s against the worldwide registry (OpenSky metadata). */
+async function matchWorld(icaos: string[]): Promise<Set<string>> {
+  const matched = new Set<string>();
+  for (const part of chunk(icaos, 2000)) {
+    const rows = await db
+      .select({ icao: schema.worldAircraft.icao24 })
+      .from(schema.worldAircraft)
+      .where(inArray(schema.worldAircraft.icao24, part));
+    for (const r of rows) matched.add(r.icao);
+  }
+  return matched;
+}
+
 /** Merge observations into activity sessions, in batches. */
 async function recordObservations(
   states: LiveState[],
@@ -255,6 +268,7 @@ async function storeHistoryFlights(
 export type SyncResult = {
   skySeen: number;
   registryMatched: number;
+  worldMatched: number;
   sessionsExtended: number;
   sessionsOpened: number;
   watched: number;
@@ -275,11 +289,20 @@ export async function syncFlights(): Promise<SyncResult> {
     .returning();
 
   try {
-    // Full sky → join against the whole FAA registry locally.
+    // Full sky → join against the whole FAA registry locally, then match
+    // the remainder against the worldwide registry (~520K aircraft).
     const sky = await fetchFullSky();
-    const matched = await matchRegistry(sky.map((s) => s.icao24));
+    const icaos = sky.map((s) => s.icao24);
+    const matched = await matchRegistry(icaos);
+    const worldMatchedSet = await matchWorld(
+      icaos.filter((i) => !matched.has(i)),
+    );
     const usStates = sky.filter((s) => matched.has(s.icao24));
-    const { updated, created } = await recordObservations(usStates, now);
+    const worldStates = sky.filter((s) => worldMatchedSet.has(s.icao24));
+    const { updated, created } = await recordObservations(
+      [...usStates, ...worldStates],
+      now,
+    );
 
     const token = await getToken();
     let historyFlights = 0;
@@ -301,6 +324,7 @@ export async function syncFlights(): Promise<SyncResult> {
     const result: SyncResult = {
       skySeen: sky.length,
       registryMatched: usStates.length,
+      worldMatched: worldStates.length,
       sessionsExtended: updated,
       sessionsOpened: created,
       watched: watchedIcaos.length,
@@ -311,9 +335,9 @@ export async function syncFlights(): Promise<SyncResult> {
       .update(schema.ingestRuns)
       .set({
         status: "ok",
-        rowCount: usStates.length + historyFlights,
+        rowCount: usStates.length + worldStates.length + historyFlights,
         finishedAt: new Date(),
-        note: `${sky.length} in the sky, ${usStates.length} matched registry (${created} new sessions, ${updated} extended), ${historyFlights} history flights${historyErrors ? ` (${historyErrors} history errors)` : ""}${token ? "" : " (history off: no OpenSky creds)"}`,
+        note: `${sky.length} in the sky, ${usStates.length} matched US registry + ${worldStates.length} worldwide (${created} new sessions, ${updated} extended), ${historyFlights} history flights${historyErrors ? ` (${historyErrors} history errors)` : ""}${token ? "" : " (history off: no OpenSky creds)"}`,
       })
       .where(eq(schema.ingestRuns.id, run.id));
     return result;
@@ -479,5 +503,83 @@ export async function marketScan(opts: {
       0,
       Math.floor((nowEpoch - r.lastSeenEpoch) / 86400),
     ),
+  }));
+}
+
+export type MarketWorldRow = {
+  icao24: string;
+  registration: string | null;
+  manufacturer: string | null;
+  model: string | null;
+  operator: string | null;
+  owner: string | null;
+  country: string | null;
+  sessions: number;
+  lastSeenEpoch: number;
+  daysQuiet: number;
+};
+
+/** Market scan against the worldwide (non-US) registry. */
+export async function marketScanWorld(opts: {
+  mode: "active" | "quiet";
+  make?: string;
+  model?: string;
+  country?: string;
+  quietDays?: number;
+}): Promise<MarketWorldRow[]> {
+  const wa = schema.worldAircraft;
+  const fa = schema.flightActivity;
+
+  const conds = [sql`${wa.country} is distinct from 'United States'`];
+  if (opts.make) conds.push(ilike(wa.manufacturer, `%${opts.make}%`));
+  if (opts.model)
+    conds.push(
+      sql`(${ilike(wa.model, `%${opts.model}%`)} or ${ilike(wa.typecode, `%${opts.model}%`)})`,
+    );
+  if (opts.country) conds.push(ilike(wa.country, `%${opts.country}%`));
+
+  const quietDays = Math.max(1, Math.min(365, opts.quietDays ?? 21));
+  const lastSeen = sql`max(${fa.lastSeen})`;
+
+  const rows = await db
+    .select({
+      icao24: fa.icao24,
+      registration: wa.registration,
+      manufacturer: wa.manufacturer,
+      model: wa.model,
+      operator: wa.operator,
+      owner: wa.owner,
+      country: wa.country,
+      sessions: sql<number>`count(*)::int`,
+      lastSeenEpoch: sql<number>`extract(epoch from max(${fa.lastSeen}))::double precision`,
+    })
+    .from(fa)
+    .innerJoin(wa, eq(wa.icao24, fa.icao24))
+    .where(and(...conds))
+    .groupBy(
+      fa.icao24,
+      wa.registration,
+      wa.manufacturer,
+      wa.model,
+      wa.operator,
+      wa.owner,
+      wa.country,
+    )
+    .having(
+      opts.mode === "active"
+        ? sql`${lastSeen} > now() - interval '24 hours'`
+        : sql`${lastSeen} < now() - make_interval(days => ${quietDays})`,
+    )
+    .orderBy(
+      opts.mode === "active"
+        ? sql`count(*) desc, max(${fa.lastSeen}) desc`
+        : sql`max(${fa.lastSeen}) asc`,
+    )
+    .limit(100);
+
+  const nowEpoch = Date.now() / 1000;
+  return rows.map((r) => ({
+    ...r,
+    daysQuiet: Math.max(0, Math.floor((nowEpoch - r.lastSeenEpoch) / 86400)),
   }));
 }

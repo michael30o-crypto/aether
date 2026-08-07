@@ -45,7 +45,7 @@ const STEPS: Step[] = [
     route: "/registry?make=GULFSTREAM",
     selector: "main form",
     title: "The Registry",
-    text: "The Registry — all three hundred fifteen thousand civil aircraft registered with the F A A, searchable by owner name, manufacturer, model, or state. Type Gulfstream and you get every Gulfstream owner in America — real names and addresses, from public record.",
+    text: "The Registry — all three hundred fifteen thousand civil aircraft registered with the F A A, plus over half a million aircraft worldwide from the global Mode S database. Search by owner name, manufacturer, model, US state, or country. Type Gulfstream and you get every Gulfstream owner in America — and every Gulfstream registered in Germany, Dubai, or Hong Kong.",
   },
   {
     route: "/registry?make=GULFSTREAM",
@@ -93,7 +93,7 @@ const STEPS: Step[] = [
     route: "/intel",
     selector: "main table",
     title: "Market intelligence",
-    text: "Intelligence — the whole-market view. Not just your watchlist: the system sweeps the entire sky and joins everything that's flying against the full F A A registry. You see what's in the air right now, and which aircraft across the whole market have gone dark.",
+    text: "Intelligence — the whole-market view. Not just your watchlist: the system sweeps the entire sky and joins everything that's flying against the full F A A registry and the worldwide registry. Flip the scope to Worldwide and you see business jets over Europe, Asia, and the Gulf — who operates them, and which ones have gone dark.",
   },
   {
     route: "/prospect",

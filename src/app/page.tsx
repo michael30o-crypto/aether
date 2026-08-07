@@ -68,6 +68,9 @@ async function getData() {
     const [regs] = await db
       .select({ n: sql<number>`count(*)::int` })
       .from(schema.faaRegistrations);
+    const [world] = await db
+      .select({ n: sql<number>`count(*)::int` })
+      .from(schema.worldAircraft);
 
     return {
       org,
@@ -79,6 +82,7 @@ async function getData() {
       fleet: fleet[0] ?? { aircraft: 0, flights: 0 },
       lastRuns,
       regs: regs.n,
+      world: world.n,
     };
   } catch {
     return null;
@@ -156,7 +160,7 @@ export default async function Dashboard() {
     {
       label: "Registry",
       value: data.regs.toLocaleString(),
-      sub: "FAA registrations on file",
+      sub: `FAA · +${data.world.toLocaleString()} worldwide`,
       href: "/registry",
       tone: "text-ink",
     },

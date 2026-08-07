@@ -18,7 +18,7 @@ import("../src/lib/flight-sync")
   .then(({ syncFlights }) => syncFlights())
   .then((r) => {
     console.log(
-      `Sync ok: ${r.skySeen} aircraft in the sky, ${r.registryMatched} matched the FAA registry (${r.sessionsOpened} new sessions, ${r.sessionsExtended} extended), ${r.historyFlights} history flights (history ${r.historyEnabled ? "on" : "off — add OpenSky creds to .env.local"}).`,
+      `Sync ok: ${r.skySeen} aircraft in the sky, ${r.registryMatched} matched the FAA registry + ${r.worldMatched} worldwide (${r.sessionsOpened} new sessions, ${r.sessionsExtended} extended), ${r.historyFlights} history flights (history ${r.historyEnabled ? "on" : "off — add OpenSky creds to .env.local"}).`,
     );
     process.exit(0);
   })

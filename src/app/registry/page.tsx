@@ -1,6 +1,6 @@
-import { and, eq, ilike, sql, type SQL } from "drizzle-orm";
+import { and, eq, ilike, ne, or, sql, type SQL } from "drizzle-orm";
 import { db, schema } from "@/db";
-import { addToContacts, addToWatch } from "./actions";
+import { addToContacts, addToWatch, addWorldToWatch } from "./actions";
 
 export const dynamic = "force-dynamic";
 
@@ -15,7 +15,13 @@ const REGISTRANT_TYPE: Record<string, string> = {
   "9": "Non-Citizen Co-Owned",
 };
 
-type Search = { name?: string; make?: string; model?: string; state?: string };
+type Search = {
+  name?: string;
+  make?: string;
+  model?: string;
+  state?: string;
+  country?: string;
+};
 
 async function search(params: Search) {
   const filters: SQL[] = [];
@@ -50,6 +56,37 @@ async function search(params: Search) {
     .limit(50);
 }
 
+/** Worldwide registry search (OpenSky metadata, non-US — FAA covers the US). */
+async function searchWorld(params: Search) {
+  const filters: SQL[] = [
+    ne(schema.worldAircraft.country, "United States"),
+  ];
+  if (params.name) {
+    const f = or(
+      ilike(schema.worldAircraft.owner, `%${params.name}%`),
+      ilike(schema.worldAircraft.operator, `%${params.name}%`),
+    );
+    if (f) filters.push(f);
+  }
+  if (params.make)
+    filters.push(ilike(schema.worldAircraft.manufacturer, `%${params.make}%`));
+  if (params.model) {
+    const f = or(
+      ilike(schema.worldAircraft.model, `%${params.model}%`),
+      ilike(schema.worldAircraft.typecode, `%${params.model}%`),
+    );
+    if (f) filters.push(f);
+  }
+  if (params.country)
+    filters.push(ilike(schema.worldAircraft.country, `%${params.country}%`));
+
+  return db
+    .select()
+    .from(schema.worldAircraft)
+    .where(and(...filters))
+    .limit(50);
+}
+
 function fmtDate(d: string | null) {
   if (!d || d.length !== 8) return "—";
   return `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}`;
@@ -61,25 +98,33 @@ export default async function Registry({
   searchParams: Promise<Search>;
 }) {
   const params = await searchParams;
-  const hasQuery = Boolean(params.name || params.make || params.model || params.state);
-  const rows = hasQuery ? await search(params) : [];
+  const hasQuery = Boolean(
+    params.name || params.make || params.model || params.state || params.country,
+  );
+  // US-state filter is FAA-only; country filter is world-only.
+  const rows = hasQuery && !params.country ? await search(params) : [];
+  const worldRows =
+    hasQuery && !params.state && (params.name || params.make || params.model || params.country)
+      ? await searchWorld(params)
+      : [];
 
   return (
     <div>
       <div className="flex items-baseline justify-between mb-6">
         <h1 className="text-xl font-semibold">Registry</h1>
         <span className="text-xs text-dim font-mono">
-          FAA Civil Aircraft Registry · public record
+          FAA registry + worldwide Mode S database · public record
         </span>
       </div>
 
-      <form className="grid grid-cols-2 lg:grid-cols-5 gap-3 mb-6" method="GET">
+      <form className="grid grid-cols-2 lg:grid-cols-6 gap-3 mb-6" method="GET">
         {(
           [
             ["name", "Owner name", params.name],
             ["make", "Make (e.g. GULFSTREAM)", params.make],
             ["model", "Model (e.g. G550)", params.model],
-            ["state", "State (e.g. FL)", params.state],
+            ["state", "US state (e.g. FL)", params.state],
+            ["country", "Country (e.g. Germany)", params.country],
           ] as const
         ).map(([key, placeholder, value]) => (
           <input
@@ -105,6 +150,8 @@ export default async function Registry({
             ["GULFSTREAM owners", "/registry?make=GULFSTREAM"],
             ["BOMBARDIER in Florida", "/registry?make=BOMBARDIER&state=FL"],
             ["G550 fleet", "/registry?model=G550"],
+            ["G650s in the UAE", "/registry?model=G650&country=United Arab Emirates"],
+            ["German Gulfstreams", "/registry?make=GULFSTREAM&country=Germany"],
           ].map(([label, href], i) => (
             <span key={href}>
               {i > 0 && " · "}
@@ -116,7 +163,7 @@ export default async function Registry({
         </div>
       )}
 
-      {hasQuery && (
+      {hasQuery && !params.country && (
         <div className="rounded-lg border border-line bg-panel overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
@@ -134,7 +181,7 @@ export default async function Registry({
               {rows.length === 0 && (
                 <tr>
                   <td colSpan={8} className="px-4 py-8 text-center text-dim">
-                    No matches. The registry uses uppercase manufacturer names.
+                    No US matches. The registry uses uppercase manufacturer names.
                   </td>
                 </tr>
               )}
@@ -199,6 +246,70 @@ export default async function Registry({
               Showing first 50 matches — narrow the search.
             </div>
           )}
+        </div>
+      )}
+
+      {worldRows.length > 0 && (
+        <div className="mt-6">
+          <div className="flex items-baseline justify-between mb-3">
+            <h2 className="text-sm font-semibold text-ink">
+              Worldwide registry · non-US
+            </h2>
+            <span className="text-xs text-dim font-mono">
+              OpenSky Mode S metadata · ~520K aircraft · country derived from
+              ICAO hex block
+            </span>
+          </div>
+          <div className="rounded-lg border border-line bg-panel overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b border-line text-left text-[11px] uppercase tracking-wider text-mut">
+                  {["Reg", "Aircraft", "Type", "Operator", "Owner", "Country", "Built", ""].map(
+                    (h) => (
+                      <th key={h} className="px-4 py-3 font-medium">
+                        {h}
+                      </th>
+                    ),
+                  )}
+                </tr>
+              </thead>
+              <tbody>
+                {worldRows.map((r) => (
+                  <tr key={r.icao24} className="border-b border-line/50 hover:bg-panel2">
+                    <td className="px-4 py-2.5 font-mono text-acc2">
+                      {r.registration ?? r.icao24}
+                    </td>
+                    <td className="px-4 py-2.5">
+                      {[r.manufacturer, r.model].filter(Boolean).join(" ") || "—"}
+                    </td>
+                    <td className="px-4 py-2.5 font-mono text-mut">{r.typecode ?? "—"}</td>
+                    <td className="px-4 py-2.5 text-mut">{r.operator ?? "—"}</td>
+                    <td className="px-4 py-2.5">{r.owner ?? "—"}</td>
+                    <td className="px-4 py-2.5 text-mut">{r.country ?? "—"}</td>
+                    <td className="px-4 py-2.5 font-mono text-dim">
+                      {r.built ? r.built.slice(0, 4) : "—"}
+                    </td>
+                    <td className="px-4 py-2.5">
+                      <form action={addWorldToWatch}>
+                        <input type="hidden" name="icao24" value={r.icao24} />
+                        <button
+                          type="submit"
+                          className="rounded border border-acc/40 px-2.5 py-1 text-xs text-acc2 hover:bg-acc/10 transition-colors"
+                        >
+                          ◉ Watch
+                        </button>
+                      </form>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {worldRows.length === 50 && (
+              <div className="px-4 py-2 text-xs text-dim border-t border-line">
+                Showing first 50 worldwide matches — narrow the search.
+              </div>
+            )}
+          </div>
         </div>
       )}
     </div>

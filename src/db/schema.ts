@@ -268,6 +268,33 @@ export const faaDereg = pgTable(
 );
 
 // ============================================================
+// WORLD REGISTRY — OpenSky aircraft metadata database.
+// ~500K aircraft worldwide, keyed by the same Mode S hex (icao24)
+// the live radar uses. Covers every country, not just the FAA.
+// ============================================================
+
+export const worldAircraft = pgTable(
+  "world_aircraft",
+  {
+    icao24: text("icao24").primaryKey(), // Mode S hex, lowercase
+    registration: text("registration"), // e.g. G-ABCD, VP-BXX, C-FABC
+    manufacturer: text("manufacturer"),
+    model: text("model"),
+    typecode: text("typecode"), // e.g. GLF5, A320
+    operator: text("operator"),
+    owner: text("owner"),
+    country: text("country"), // registration country
+    built: text("built"), // YYYY-MM-DD when known
+    categoryDescription: text("category_description"),
+  },
+  (t) => [
+    index("world_reg_idx").on(t.registration),
+    index("world_country_idx").on(t.country),
+    index("world_model_idx").on(t.model),
+  ],
+);
+
+// ============================================================
 // MODULE 02 — Flight activity signals.
 // Watched aircraft + observed activity. Utilization drop-off is
 // the #1 "owner may be ready to sell" prospecting signal.

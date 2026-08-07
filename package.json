@@ -11,6 +11,7 @@
     "db:seed": "tsx scripts/seed.ts",
     "ingest:faa": "tsx scripts/ingest-faa.ts",
     "ingest:dereg": "tsx scripts/ingest-dereg.ts",
+    "ingest:world": "tsx scripts/ingest-world.ts",
     "seed:sequences": "tsx scripts/seed-sequences.ts",
     "sync:flights": "tsx scripts/sync-flights.ts"
   },

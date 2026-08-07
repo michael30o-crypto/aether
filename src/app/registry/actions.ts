@@ -101,3 +101,44 @@ export async function addToWatch(formData: FormData) {
 
   revalidatePath("/signals");
 }
+
+/** Watch a non-US airframe from the worldwide registry (keyed by icao24). */
+export async function addWorldToWatch(formData: FormData) {
+  const icao24 = String(formData.get("icao24") ?? "").trim().toLowerCase();
+  if (!icao24) return;
+
+  const [org] = await db.select().from(schema.organizations).limit(1);
+  if (!org) throw new Error("No organization seeded. Run: npm run db:seed");
+
+  const [ac] = await db
+    .select()
+    .from(schema.worldAircraft)
+    .where(eq(schema.worldAircraft.icao24, icao24))
+    .limit(1);
+  if (!ac) return;
+
+  const existing = await db
+    .select({ id: schema.aircraftWatch.id })
+    .from(schema.aircraftWatch)
+    .where(
+      and(
+        eq(schema.aircraftWatch.organizationId, org.id),
+        eq(schema.aircraftWatch.icao24, icao24),
+      ),
+    )
+    .limit(1);
+  if (existing.length > 0) return;
+
+  await db.insert(schema.aircraftWatch).values({
+    organizationId: org.id,
+    // Foreign registrations (G-EGVA, VP-CML…) start with a letter; FAA
+    // N-number suffixes always start with a digit. UI uses that to render.
+    nNumber: ac.registration ?? icao24,
+    icao24,
+    label: [ac.manufacturer, ac.model, ac.country && `· ${ac.country}`]
+      .filter(Boolean)
+      .join(" "),
+  });
+
+  revalidatePath("/signals");
+}
