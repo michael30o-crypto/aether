@@ -183,7 +183,7 @@ export default async function Dashboard() {
       </div>
 
       {/* KPI grid */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
+      <div data-tour="kpis" className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
         {kpis.map((c) => (
           <Link
             key={c.label}
@@ -201,7 +201,7 @@ export default async function Dashboard() {
 
       <div className="grid gap-6 lg:grid-cols-2">
         {/* Deals by stage */}
-        <div className="rounded-lg border border-line bg-panel">
+        <div data-tour="stages" className="rounded-lg border border-line bg-panel">
           <div className="flex items-baseline justify-between border-b border-line px-4 py-3">
             <span className="text-[11px] uppercase tracking-wider text-mut">
               Pipeline by stage
@@ -240,7 +240,7 @@ export default async function Dashboard() {
         </div>
 
         {/* Next actions — top of the call queue */}
-        <div className="rounded-lg border border-line bg-panel">
+        <div data-tour="next-actions" className="rounded-lg border border-line bg-panel">
           <div className="flex items-baseline justify-between border-b border-line px-4 py-3">
             <span className="text-[11px] uppercase tracking-wider text-mut">
               Next actions
@@ -274,7 +274,7 @@ export default async function Dashboard() {
       </div>
 
       {/* Sync health */}
-      <div className="mt-6 rounded-lg border border-line bg-panel">
+      <div data-tour="feed" className="mt-6 rounded-lg border border-line bg-panel">
         <div className="border-b border-line px-4 py-3 text-[11px] uppercase tracking-wider text-mut">
           Data feed health — last 5 runs
         </div>

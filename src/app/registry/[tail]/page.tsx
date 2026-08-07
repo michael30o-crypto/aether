@@ -154,7 +154,7 @@ export default async function AircraftDossier({
   return (
     <div>
       {/* Header */}
-      <div className="mb-6 flex flex-wrap items-baseline gap-3">
+      <div data-tour="dossier-head" className="mb-6 flex flex-wrap items-baseline gap-3">
         <h1 className="text-2xl font-semibold font-mono text-acc">N{reg.nNumber}</h1>
         <span className="text-lg text-ink">
           {ref ? `${ref.make} ${ref.model}` : "Unknown type"}
@@ -218,7 +218,7 @@ export default async function AircraftDossier({
 
       <div className="grid gap-6 lg:grid-cols-2">
         {/* Current owner */}
-        <div className="rounded-lg border border-line bg-panel">
+        <div data-tour="owner" className="rounded-lg border border-line bg-panel">
           <div className="border-b border-line px-4 py-3 text-[11px] uppercase tracking-wider text-mut">
             Current owner
           </div>
@@ -252,7 +252,7 @@ export default async function AircraftDossier({
         </div>
 
         {/* Flight picture */}
-        <div className="rounded-lg border border-line bg-panel">
+        <div data-tour="flightpic" className="rounded-lg border border-line bg-panel">
           <div className="border-b border-line px-4 py-3 text-[11px] uppercase tracking-wider text-mut">
             Flight picture
           </div>
@@ -310,7 +310,7 @@ export default async function AircraftDossier({
       </div>
 
       {/* Ownership history */}
-      <div className="mt-6 rounded-lg border border-line bg-panel">
+      <div data-tour="history" className="mt-6 rounded-lg border border-line bg-panel">
         <div className="border-b border-line px-4 py-3 text-[11px] uppercase tracking-wider text-mut">
           Registry history — prior US registrations of this airframe
         </div>
@@ -372,7 +372,7 @@ export default async function AircraftDossier({
 
       {/* Owner's fleet */}
       {ownerFleet.length > 0 && (
-        <div className="mt-6 rounded-lg border border-line bg-panel">
+        <div data-tour="fleet" className="mt-6 rounded-lg border border-line bg-panel">
           <div className="border-b border-line px-4 py-3 text-[11px] uppercase tracking-wider text-mut">
             Owner&apos;s fleet — other aircraft registered to{" "}
             {reg.registrantName}

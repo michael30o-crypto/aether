@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Inter, JetBrains_Mono } from "next/font/google";
 import Link from "next/link";
+import Tour from "@/components/Tour";
 import "./globals.css";
 
 const inter = Inter({ variable: "--font-inter", subsets: ["latin"] });
@@ -33,7 +34,10 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       className={`${inter.variable} ${jetbrains.variable} h-full antialiased`}
     >
       <body className="min-h-screen flex">
-        <aside className="w-56 shrink-0 border-r border-line bg-bg2 flex flex-col">
+        <aside
+          data-tour="nav"
+          className="w-56 shrink-0 border-r border-line bg-bg2 flex flex-col"
+        >
           <div className="px-5 py-5 border-b border-line">
             <div className="font-mono font-bold tracking-widest text-ink">
               <span className="text-acc">▲</span> ALTIMETER
@@ -60,6 +64,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
           </div>
         </aside>
         <main className="flex-1 min-w-0 p-8">{children}</main>
+        <Tour />
       </body>
     </html>
   );
