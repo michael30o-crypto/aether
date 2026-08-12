@@ -307,7 +307,7 @@ export default function Tour() {
     return (
       <button
         onClick={start}
-        className="fixed bottom-6 right-6 z-50 rounded-lg border border-acc/40 bg-panel px-4 py-2.5 text-sm text-acc2 shadow-lg hover:bg-acc/10 transition-colors font-mono"
+        className="fixed bottom-6 right-6 z-50 rounded-lg border border-acc/40 bg-panel px-4 py-2.5 text-sm text-acc2 shadow-lg hover:bg-acc/10 transition-colors font-mono print:hidden"
         title="Voice-narrated walkthrough of the whole system"
       >
         🎧 Guided tour

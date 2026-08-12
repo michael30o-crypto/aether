@@ -27,7 +27,7 @@ export default function DocCheckPage() {
 
   return (
     <div>
-      <div className="mb-6 flex flex-wrap items-baseline gap-3">
+      <div className="mb-6 flex flex-wrap items-baseline gap-3 print:hidden">
         <h1 className="text-2xl font-semibold">Doc Check</h1>
         <span className="text-sm text-mut">
           cross-examine any spec sheet against the FAA record — no AI, no
@@ -35,9 +35,23 @@ export default function DocCheckPage() {
         </span>
       </div>
 
+      {/* Print-only report header */}
+      {r?.ok && (
+        <div className="mb-4 hidden print:block">
+          <div className="font-mono font-bold tracking-widest">
+            ▲ HIGHFORT GROUP
+          </div>
+          <div className="mt-1 text-sm">
+            Document verification report
+            {state.fileName ? ` — ${state.fileName}` : ""} ·{" "}
+            {new Date().toISOString().slice(0, 10)}
+          </div>
+        </div>
+      )}
+
       <form
         action={formAction}
-        className="mb-6 rounded-lg border border-line bg-panel px-4 py-4"
+        className="mb-6 rounded-lg border border-line bg-panel px-4 py-4 print:hidden"
       >
         <div className="flex flex-wrap items-end gap-4">
           <label className="text-xs text-mut">
@@ -90,7 +104,7 @@ export default function DocCheckPage() {
             {r.aircraftTitle && (
               <span className="text-sm text-mut">{r.aircraftTitle}</span>
             )}
-            <span className="ml-auto flex gap-2 font-mono text-[11px]">
+            <span className="ml-auto flex items-center gap-2 font-mono text-[11px]">
               {(Object.keys(VERDICT_STYLE) as Verdict[]).map((v) =>
                 counts?.[v] ? (
                   <span
@@ -101,6 +115,13 @@ export default function DocCheckPage() {
                   </span>
                 ) : null,
               )}
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="rounded border border-acc/40 px-2 py-0.5 text-acc2 hover:bg-acc/10 transition-colors print:hidden"
+              >
+                ⎙ Print / save PDF
+              </button>
             </span>
           </div>
 

@@ -20,7 +20,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     <div className="min-h-screen flex">
       <aside
         data-tour="nav"
-        className="w-56 shrink-0 border-r border-line bg-bg2 flex flex-col"
+        className="w-56 shrink-0 border-r border-line bg-bg2 flex flex-col print:hidden"
       >
         <div className="px-5 py-5 border-b border-line">
           <div className="font-mono font-bold tracking-widest text-ink">
