@@ -346,3 +346,32 @@ export const ingestRuns = pgTable("ingest_runs", {
   startedAt: timestamp("started_at").notNull().defaultNow(),
   finishedAt: timestamp("finished_at"),
 });
+
+// ============================================================
+// MODULE 10 — Client share links. A broker packages an aircraft
+// into a branded, public report page and sends the link to a
+// buyer. Views are counted — the broker sees if the client looked.
+// ============================================================
+
+export const shareLinks = pgTable(
+  "share_links",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id),
+    token: text("token").notNull().unique(), // URL-safe random id
+    nNumber: text("n_number").notNull(), // FAA registration (no N prefix)
+    headline: text("headline"), // optional custom title
+    note: text("note"), // broker's message to the client
+    askingUsd: bigint("asking_usd", { mode: "number" }), // optional asking price
+    views: integer("views").notNull().default(0),
+    lastViewedAt: timestamp("last_viewed_at"),
+    revoked: integer("revoked").notNull().default(0), // 1 = link disabled
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+  },
+  (t) => [
+    index("share_org_idx").on(t.organizationId),
+    index("share_n_idx").on(t.nNumber),
+  ],
+);

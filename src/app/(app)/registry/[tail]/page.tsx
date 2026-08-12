@@ -1,7 +1,7 @@
 import { and, desc, eq, sql } from "drizzle-orm";
 import { notFound } from "next/navigation";
 import { db, schema } from "@/db";
-import { addToContacts, addToWatch } from "../actions";
+import { addToContacts, addToWatch, createShareLink, revokeShareLink } from "../actions";
 
 export const dynamic = "force-dynamic";
 
@@ -150,6 +150,21 @@ export default async function AircraftDossier({
     : null;
   const ownerSince = fmtDate(reg.certIssueDate);
   const held = yearsHeld(reg.certIssueDate);
+
+  // MODULE 10 — client report links for this aircraft.
+  const shares = org
+    ? await db
+        .select()
+        .from(schema.shareLinks)
+        .where(
+          and(
+            eq(schema.shareLinks.organizationId, org.id),
+            eq(schema.shareLinks.nNumber, nNumber),
+            eq(schema.shareLinks.revoked, 0),
+          ),
+        )
+        .orderBy(desc(schema.shareLinks.createdAt))
+    : [];
 
   return (
     <div>
@@ -416,6 +431,102 @@ export default async function AircraftDossier({
           </div>
         </div>
       )}
+
+      {/* MODULE 10 — Client report links */}
+      <div data-tour="share" className="mt-6 rounded-lg border border-line bg-panel">
+        <div className="border-b border-line px-4 py-3 text-[11px] uppercase tracking-wider text-mut">
+          Client report — branded shareable page for this aircraft
+        </div>
+
+        {shares.length > 0 && (
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="border-b border-line text-left text-[11px] uppercase tracking-wider text-mut">
+                {["Link", "Asking", "Views", "Last viewed", "Created", ""].map((h) => (
+                  <th key={h} className="px-4 py-2 font-medium">
+                    {h}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {shares.map((s) => (
+                <tr key={s.id} className="border-b border-line/50">
+                  <td className="px-4 py-2 font-mono text-xs">
+                    <a
+                      href={`/share/${s.token}`}
+                      target="_blank"
+                      className="text-acc underline decoration-acc/30 underline-offset-2 hover:decoration-acc"
+                    >
+                      /share/{s.token}
+                    </a>
+                  </td>
+                  <td className="px-4 py-2 font-mono text-xs text-mut">
+                    {s.askingUsd != null ? `$${s.askingUsd.toLocaleString()}` : "—"}
+                  </td>
+                  <td className="px-4 py-2 font-mono text-xs">
+                    {s.views > 0 ? (
+                      <span className="text-good">{s.views}</span>
+                    ) : (
+                      <span className="text-dim">0</span>
+                    )}
+                  </td>
+                  <td className="px-4 py-2 font-mono text-xs text-mut">
+                    {s.lastViewedAt ? s.lastViewedAt.toISOString().slice(0, 10) : "not yet"}
+                  </td>
+                  <td className="px-4 py-2 font-mono text-xs text-dim">
+                    {s.createdAt.toISOString().slice(0, 10)}
+                  </td>
+                  <td className="px-4 py-2 text-right">
+                    <form action={revokeShareLink}>
+                      <input type="hidden" name="id" value={s.id} />
+                      <input type="hidden" name="nNumber" value={reg.nNumber} />
+                      <button
+                        type="submit"
+                        className="rounded border border-bad/40 px-2 py-1 text-[11px] text-bad hover:bg-bad/10 transition-colors"
+                      >
+                        Revoke
+                      </button>
+                    </form>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+
+        <form action={createShareLink} className="flex flex-wrap items-end gap-3 px-4 py-4">
+          <input type="hidden" name="nNumber" value={reg.nNumber} />
+          <label className="flex-1 min-w-64 text-xs text-mut">
+            Message to your client (optional)
+            <input
+              name="note"
+              placeholder="e.g. As discussed — clean title chain, one owner since 2019."
+              className="mt-1 w-full rounded border border-line bg-bg2 px-3 py-2 text-sm text-ink placeholder:text-dim focus:border-acc focus:outline-none"
+            />
+          </label>
+          <label className="w-40 text-xs text-mut">
+            Asking price USD (optional)
+            <input
+              name="askingUsd"
+              placeholder="e.g. 4500000"
+              inputMode="numeric"
+              className="mt-1 w-full rounded border border-line bg-bg2 px-3 py-2 font-mono text-sm text-ink placeholder:text-dim focus:border-acc focus:outline-none"
+            />
+          </label>
+          <button
+            type="submit"
+            className="rounded border border-acc/40 bg-acc/10 px-4 py-2 text-sm text-acc2 hover:bg-acc/20 transition-colors"
+          >
+            ⧉ Create client link
+          </button>
+        </form>
+        <div className="border-t border-line px-4 py-2 text-[11px] text-dim">
+          The link is public but unguessable — send it to your buyer. Specs,
+          title chain, and flight activity fill in automatically from the
+          registry. Views are counted so you know if they opened it.
+        </div>
+      </div>
     </div>
   );
 }

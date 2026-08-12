@@ -142,3 +142,50 @@ export async function addWorldToWatch(formData: FormData) {
 
   revalidatePath("/signals");
 }
+
+/** MODULE 10 — package an aircraft into a branded client report link. */
+export async function createShareLink(formData: FormData) {
+  const nNumber = String(formData.get("nNumber") ?? "").trim().toUpperCase();
+  if (!nNumber) return;
+
+  const [org] = await db.select().from(schema.organizations).limit(1);
+  if (!org) throw new Error("No organization seeded. Run: npm run db:seed");
+
+  const [reg] = await db
+    .select({ nNumber: schema.faaRegistrations.nNumber })
+    .from(schema.faaRegistrations)
+    .where(eq(schema.faaRegistrations.nNumber, nNumber))
+    .limit(1);
+  if (!reg) return;
+
+  const note = String(formData.get("note") ?? "").trim() || null;
+  const askingRaw = String(formData.get("askingUsd") ?? "").replace(/[^0-9]/g, "");
+  const askingUsd = askingRaw ? Number(askingRaw) : null;
+
+  // URL-safe token — unguessable, no auth needed on the public page.
+  const token = crypto.randomUUID().replace(/-/g, "").slice(0, 20);
+
+  await db.insert(schema.shareLinks).values({
+    organizationId: org.id,
+    token,
+    nNumber,
+    note,
+    askingUsd,
+  });
+
+  revalidatePath(`/registry/N${nNumber}`);
+}
+
+/** Disable a client report link (the page 404s afterward). */
+export async function revokeShareLink(formData: FormData) {
+  const id = String(formData.get("id") ?? "");
+  const nNumber = String(formData.get("nNumber") ?? "");
+  if (!id) return;
+
+  await db
+    .update(schema.shareLinks)
+    .set({ revoked: 1 })
+    .where(eq(schema.shareLinks.id, id));
+
+  if (nNumber) revalidatePath(`/registry/N${nNumber}`);
+}
