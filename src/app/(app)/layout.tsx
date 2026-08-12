@@ -9,6 +9,7 @@ const NAV = [
   { href: "/prospect", label: "Prospecting", icon: "☎" },
   { href: "/sequences", label: "Sequences", icon: "⧗" },
   { href: "/clients", label: "Clients", icon: "▣" },
+  { href: "/listings", label: "Listings", icon: "◈" },
   { href: "/contacts", label: "Contacts", icon: "▥" },
   { href: "/pipeline", label: "Pipeline", icon: "▤" },
 ];

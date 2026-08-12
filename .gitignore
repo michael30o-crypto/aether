@@ -43,3 +43,4 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 /pgdata-corrupt-backup
+/pgdata-corrupt-backup-2

@@ -375,3 +375,27 @@ export const shareLinks = pgTable(
     index("share_n_idx").on(t.nNumber),
   ],
 );
+
+// The broker's inventory — aircraft they represent for sale (or are
+// hunting for a buyer). Specs come from the registry by tail number;
+// nothing is typed twice.
+export const listings = pgTable(
+  "listings",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id),
+    nNumber: text("n_number").notNull(), // FAA registration (no N prefix)
+    kind: text("kind").notNull().default("sale"), // sale | acquisition
+    status: text("status").notNull().default("active"), // active | under-contract | sold | off-market
+    askingUsd: bigint("asking_usd", { mode: "number" }),
+    notes: text("notes"), // broker's private notes
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    index("listings_org_idx").on(t.organizationId, t.status),
+    index("listings_n_idx").on(t.nNumber),
+  ],
+);

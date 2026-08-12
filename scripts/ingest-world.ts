@@ -6,7 +6,11 @@
  * and country for aircraft the FAA registry can't see.
  *
  * Usage: npm run ingest:world   (stop the dev server first — PGlite)
+ * Optional: set WORLD_CSV=path\to\aircraftDatabase.csv to skip the download
+ * (useful when opensky-network.org resets long transfers — download with
+ * curl.exe --retry 10 -C - first, then ingest from disk).
  */
+import { readFile } from "node:fs/promises";
 import { eq } from "drizzle-orm";
 import { db, schema } from "../src/db";
 import { countryFromIcao24 } from "../src/lib/icao-country";
@@ -63,13 +67,19 @@ async function main() {
     .returning();
 
   try {
-    console.log(`Downloading ${URL} (~95 MB)...`);
-    const res = await fetch(URL, {
-      headers: { "User-Agent": "Mozilla/5.0 (ALTIMETER data ingestion)" },
-    });
-    if (!res.ok) throw new Error(`Download failed: HTTP ${res.status}`);
-    const text = await res.text();
-    console.log(`Downloaded ${(text.length / 1e6).toFixed(1)} MB. Parsing CSV...`);
+    let text: string;
+    if (process.env.WORLD_CSV) {
+      console.log(`Reading local file ${process.env.WORLD_CSV}...`);
+      text = await readFile(process.env.WORLD_CSV, "utf8");
+    } else {
+      console.log(`Downloading ${URL} (~95 MB)...`);
+      const res = await fetch(URL, {
+        headers: { "User-Agent": "Mozilla/5.0 (ALTIMETER data ingestion)" },
+      });
+      if (!res.ok) throw new Error(`Download failed: HTTP ${res.status}`);
+      text = await res.text();
+    }
+    console.log(`Loaded ${(text.length / 1e6).toFixed(1)} MB. Parsing CSV...`);
 
     const all = parseCsv(text);
     const headers = all[0].map((h) => h.trim().toLowerCase());
