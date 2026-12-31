@@ -1,5 +1,22 @@
 # Aether Security Review
 
+## Remediation status for the private pilot
+
+The dated review below describes the earlier tree. It is retained as a historical record, not a list of current dependency versions or a production certification.
+
+| Original finding | Change | Regression check |
+|---|---|---|
+| 1. Next.js dependency | Updated Next.js and its lint configuration together, updated Sharp and regenerated the lockfile. | Clean install, production dependency audit, build and production-mode journeys. |
+| 2. Fixed owner password | Removed the embedded credential and credential output. Account seeds and schema push are local only. Test fixtures are confined to the browser test harness, not signup. | Production-mode seed refusal and invitation-only signup. Retire any previously seeded accounts before a real rollout. |
+| 3. Doc Check | Requires a session and compares only active sale listings within the workspace. | Two organizations checking the same registration receive distinct results. |
+| 4. Sequence actions | Require a session, validate the organization and condition changes on current enrollment state. | Cross-workspace, duplicate and stale-step tests. |
+
+Session cookies use secure transport in production, the database stores session digests, and sensitive actions have database-backed request windows. Reports expire after 30 days. The seven-day signing pilot is disabled by default in production; signing records consent and the original file digest, and completion is single-use.
+
+**Not cleared for confidential records or binding signatures.** Before wider access, verify the hosted HTTPS origin, ingress limits, monitoring, recovery, account recovery process, provider permissions and privacy obligations. Document scanning, retention/deletion, signer identity and independent audit evidence require separate decisions. See the [operations guide](README.md).
+
+## Original review
+
 Audit date: 2026-12-21
 
 This is a source review of the current working tree. It does not represent a penetration test or production certification. The repository was dirty at the time of review; only this report was committed.

@@ -3,75 +3,79 @@
 import { and, eq } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { db, schema } from "@/db";
+import { requireSession } from "@/lib/session";
 import { STAGES } from "./stages";
+import { z } from "zod";
+import { parsePrice } from "@/lib/money";
 
 /** Open a deal from a contact. Aircraft pulled from the contact's notes. */
 export async function createDeal(formData: FormData) {
   const contactId = String(formData.get("contactId") ?? "");
-  if (!contactId) return;
-
-  const [org] = await db.select().from(schema.organizations).limit(1);
-  if (!org) throw new Error("No organization seeded. Run: npm run db:seed");
+  const { org } = await requireSession();
+  if (!z.uuid().safeParse(contactId).success) return { error: "Choose a contact." };
 
   const [contact] = await db
     .select()
     .from(schema.contacts)
-    .where(eq(schema.contacts.id, contactId))
-    .limit(1);
-  if (!contact) return;
-
-  // Idempotent: one open deal per contact.
-  const existing = await db
-    .select({ id: schema.deals.id })
-    .from(schema.deals)
     .where(
       and(
-        eq(schema.deals.organizationId, org.id),
-        eq(schema.deals.contactId, contactId),
+        eq(schema.contacts.id, contactId),
+        eq(schema.contacts.organizationId, org.id),
       ),
     )
     .limit(1);
-  if (existing.length > 0) return;
+  if (!contact) return { error: "Contact unavailable." };
+  const aircraft = contact.registryNNumber ? `N${contact.registryNNumber}` : null;
 
-  // Notes look like: "Owns GULFSTREAM G550 · S/N 5137 · N100HB"
-  const aircraft = contact.notes?.replace(/^Owns\s+/, "") ?? null;
-
-  await db.insert(schema.deals).values({
+  const [created] = await db.insert(schema.deals).values({
     organizationId: org.id,
     title: contact.name,
     aircraft,
     stage: "lead",
     contactId,
-  });
+  }).onConflictDoNothing().returning({ id: schema.deals.id });
+  if (!created) return { error: "This contact already has a deal in the pipeline." };
 
   revalidatePath("/pipeline");
+  revalidatePath("/contacts");
   revalidatePath("/");
+  return { ok: "Deal opened in Lead." };
 }
 
 /** Move a deal to another stage. */
 export async function moveDeal(formData: FormData) {
   const dealId = String(formData.get("dealId") ?? "");
-  const stage = String(formData.get("stage") ?? "");
-  if (!dealId || !STAGES.includes(stage as (typeof STAGES)[number])) return;
-
-  await db
+  const { org } = await requireSession();
+  const stage = z.enum(STAGES).safeParse(formData.get("stage"));
+  if (!z.uuid().safeParse(dealId).success || !stage.success) return { error: "Choose a valid deal stage." };
+  const [moved] = await db
     .update(schema.deals)
-    .set({ stage, updatedAt: new Date() })
-    .where(eq(schema.deals.id, dealId));
+    .set({ stage: stage.data, updatedAt: new Date() })
+    .where(and(eq(schema.deals.id, dealId), eq(schema.deals.organizationId, org.id)))
+    .returning({ id: schema.deals.id });
 
+  if (!moved) return { error: "Deal unavailable." };
   revalidatePath("/pipeline");
+  revalidatePath("/");
+  return { ok: `Moved to ${stage.data}.` };
 }
 
 /** Set the estimated deal value. */
 export async function setDealValue(formData: FormData) {
   const dealId = String(formData.get("dealId") ?? "");
-  const raw = String(formData.get("valueUsd") ?? "").replace(/[^0-9]/g, "");
-  if (!dealId) return;
-
-  await db
+  const { org } = await requireSession();
+  const raw = String(formData.get("valueUsd") ?? "").trim();
+  const valueUsd = parsePrice(raw);
+  if (!z.uuid().safeParse(dealId).success) return { error: "Choose a deal." };
+  if (raw && !valueUsd) return { error: "Enter a positive USD amount or leave blank." };
+  const [saved] = await db
     .update(schema.deals)
-    .set({ valueUsd: raw ? Number(raw) : null, updatedAt: new Date() })
-    .where(eq(schema.deals.id, dealId));
+    .set({ valueUsd, updatedAt: new Date() })
+    .where(and(eq(schema.deals.id, dealId), eq(schema.deals.organizationId, org.id)))
+    .returning({ id: schema.deals.id });
 
+  if (!saved) return { error: "Deal unavailable." };
   revalidatePath("/pipeline");
+  revalidatePath("/");
+  return { ok: "Deal value updated." };
 }

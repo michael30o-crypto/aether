@@ -1,11 +1,15 @@
 import { eq } from "drizzle-orm";
 import { db, schema } from "@/db";
+import { requireSession } from "@/lib/session";
 import { sequenceOverview } from "@/lib/sequences";
 import { enroll, stopSequence } from "./actions";
+import PageHeader from "@/components/PageHeader";
+import { ActionForm } from "@/components/Feedback";
+import Link from "next/link";
 
 export const dynamic = "force-dynamic";
 
-const KIND_ICON: Record<string, string> = { call: "☎", email: "✉", letter: "▤" };
+export const metadata = { title: "Outreach" };
 
 const STATUS_STYLE: Record<string, string> = {
   active: "text-good",
@@ -14,17 +18,13 @@ const STATUS_STYLE: Record<string, string> = {
 };
 
 export default async function Sequences() {
-  const [org] = await db.select().from(schema.organizations).limit(1);
-  const { seqs, steps, enrollments } = org
-    ? await sequenceOverview(org.id)
-    : { seqs: [], steps: [], enrollments: [] };
-  const contacts = org
-    ? await db
-        .select({ id: schema.contacts.id, name: schema.contacts.name })
-        .from(schema.contacts)
-        .where(eq(schema.contacts.organizationId, org.id))
-        .orderBy(schema.contacts.name)
-    : [];
+  const { org } = await requireSession();
+  const { seqs, steps, enrollments } = await sequenceOverview(org.id);
+  const contacts = await db
+    .select({ id: schema.contacts.id, name: schema.contacts.name })
+    .from(schema.contacts)
+    .where(eq(schema.contacts.organizationId, org.id))
+    .orderBy(schema.contacts.name);
 
   const stepsBySeq = new Map<string, typeof steps>();
   for (const s of steps) {
@@ -35,51 +35,51 @@ export default async function Sequences() {
 
   return (
     <div>
-      <div className="flex items-baseline justify-between mb-6">
-        <h1 className="text-xl font-semibold">Sequences</h1>
-        <span className="text-xs text-dim font-mono">
-          multi-touch playbooks · due steps show up in Prospecting
-        </span>
-      </div>
+      <PageHeader
+        title="Outreach"
+        description="Schedule calls and prepare drafts. You send each message yourself."
+        actions={<Link className="secondary-button" href="/prospect">Open daily brief</Link>}
+      />
 
       {seqs.length === 0 && (
         <div className="rounded-lg border border-line bg-panel px-6 py-10 text-center text-sm text-mut">
-          No playbooks seeded yet. Run:{" "}
-          <span className="font-mono text-acc">npm run seed:sequences</span>
+          No playbooks are available in this workspace. Contact your administrator.
         </div>
       )}
 
       {/* Playbooks */}
-      <div className="grid gap-4 lg:grid-cols-3 mb-8">
+      <div className="sequence-playbooks">
         {seqs.map((s) => (
-          <div key={s.id} className="rounded-lg border border-line bg-panel">
-            <div className="border-b border-line px-4 py-3">
-              <div className="font-semibold">{s.name}</div>
-              <div className="mt-1 text-xs text-mut leading-snug">{s.description}</div>
+          <div key={s.id} className="surface">
+            <div className="panel-heading">
+              <h2>{s.name}</h2>
+              <p className="hint">{s.description}</p>
             </div>
-            <ol className="px-4 py-3 space-y-2">
+            <ol className="pad">
               {(stepsBySeq.get(s.id) ?? []).map((st) => (
-                <li key={st.id} className="flex gap-2 text-xs">
-                  <span className="font-mono text-dim shrink-0">
-                    {st.stepNo}. {KIND_ICON[st.kind] ?? "·"} {st.kind}
-                    {st.daysAfter > 0 ? ` +${st.daysAfter}d` : ""}
-                  </span>
-                  <span className="text-mut truncate">{st.template?.slice(0, 60)}…</span>
+                <li key={st.id}>
+                  <details>
+                    <summary>{st.stepNo}. <span className="capitalize">{st.kind}</span>
+                      <span className="hint">{st.daysAfter > 0 ? ` +${st.daysAfter}d` : " · on enrollment"}</span>
+                    </summary>
+                    <p className="note">{st.template || "No template saved."}</p>
+                  </details>
                 </li>
               ))}
             </ol>
             {/* Enroll into this sequence */}
-            {contacts.length > 0 && (
-              <form action={enroll} className="flex gap-2 border-t border-line px-4 py-3">
+            {contacts.length > 0 ? (
+              <ActionForm action={enroll} className="field-stack pad border-t border-line" reset>
                 <input type="hidden" name="sequenceId" value={s.id} />
                 <select
                   name="contactId"
+                  aria-label={`Contact for ${s.name}`}
                   required
                   defaultValue=""
                   className="min-w-0 flex-1 rounded border border-line bg-panel2 px-2 py-1.5 text-xs text-ink focus:border-acc/60 focus:outline-none"
                 >
                   <option value="" disabled>
-                    pick contact…
+                    Choose contact
                   </option>
                   {contacts.map((c) => (
                     <option key={c.id} value={c.id}>
@@ -89,12 +89,12 @@ export default async function Sequences() {
                 </select>
                 <button
                   type="submit"
-                  className="rounded border border-acc/40 bg-acc/10 px-3 py-1.5 text-xs text-acc2 hover:bg-acc/20 transition-colors"
+                  className="primary-button"
                 >
                   Enroll
                 </button>
-              </form>
-            )}
+              </ActionForm>
+            ) : <Link className="secondary-button m-4" href="/contacts">Add a contact</Link>}
           </div>
         ))}
       </div>
@@ -106,11 +106,11 @@ export default async function Sequences() {
         </div>
         {enrollments.length === 0 ? (
           <div className="px-4 py-6 text-sm text-dim">
-            Nobody enrolled yet. Pick a contact on any playbook above — step 1
-            appears in the Prospecting queue immediately.
+            Select a contact on a playbook to schedule the first step.
           </div>
         ) : (
-          <table className="w-full text-sm">
+          <div className="data-scroll">
+          <table className="records" aria-label="Enrollments">
             <thead>
               <tr className="border-b border-line text-left text-[11px] uppercase tracking-wider text-mut">
                 {["Contact", "Sequence", "Step", "Next due", "Status", ""].map((h) => (
@@ -127,23 +127,24 @@ export default async function Sequences() {
                 return (
                   <tr key={e.id} className="border-b border-line/50 hover:bg-panel2">
                     <td className="px-4 py-2.5">{e.contactName}</td>
-                    <td className="px-4 py-2.5 text-mut">{seq?.name ?? "—"}</td>
-                    <td className="px-4 py-2.5 font-mono text-mut">
+                    <td data-label="Sequence" className="px-4 py-2.5 text-mut">{seq?.name ?? "—"}</td>
+                    <td data-label="Step" className="px-4 py-2.5 font-mono text-mut">
                       {e.status === "done" ? total : e.currentStep}/{total}
                     </td>
-                    <td className="px-4 py-2.5 font-mono text-dim">
+                    <td data-label="Next due" className="px-4 py-2.5 font-mono text-dim">
                       {e.status === "active"
                         ? e.nextDueAt.toISOString().slice(0, 10)
                         : "—"}
                     </td>
                     <td
+                      data-label="Status"
                       className={`px-4 py-2.5 font-mono text-xs ${STATUS_STYLE[e.status] ?? "text-mut"}`}
                     >
                       {e.status.toUpperCase()}
                     </td>
                     <td className="px-4 py-2.5">
                       {e.status === "active" && (
-                        <form action={stopSequence}>
+                        <ActionForm action={stopSequence} confirm={`Stop outreach to ${e.contactName}?`}>
                           <input type="hidden" name="enrollmentId" value={e.id} />
                           <button
                             type="submit"
@@ -151,7 +152,7 @@ export default async function Sequences() {
                           >
                             Stop
                           </button>
-                        </form>
+                        </ActionForm>
                       )}
                     </td>
                   </tr>
@@ -159,13 +160,12 @@ export default async function Sequences() {
               })}
             </tbody>
           </table>
+          </div>
         )}
       </div>
 
       <p className="mt-4 text-[11px] text-dim">
-        Email and letter steps are copy-ready drafts shown in the Prospecting
-        queue — sending stays in your hands (no email account is connected).
-        Call steps complete automatically when you log the call.
+        Time between steps starts when the previous step is completed. Logging a call completes due call steps.
       </p>
     </div>
   );

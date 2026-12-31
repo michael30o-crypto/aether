@@ -1,20 +1,8 @@
-// ============================================================
-// MODULE 11 — Doc Check. Deterministic document verification.
-//
-// A spec sheet or listing document makes claims. Every claim that
-// can be checked against a primary source gets checked: the FAA
-// registry (tail, serial, year, make/model, owner, status), the
-// deregistration file (title history, cancelled registrations),
-// our own listings (asking price), and accumulated ADS-B radar
-// (utilization context for hour claims).
-//
-// No AI, no API keys, no guessing: every verdict cites the
-// registry row it came from. An LLM layer can sit on top later —
-// this engine is what keeps it honest.
-// ============================================================
-
 import { and, desc, eq, sql } from "drizzle-orm";
 import { db, schema } from "@/db";
+import { dataMode } from "./data-mode";
+import { parsePrice } from "./money";
+import { identifyModel } from "./aircraft-models";
 
 export type Verdict = "match" | "mismatch" | "flag" | "info" | "unverifiable";
 
@@ -55,7 +43,7 @@ function findTails(up: string): string[] {
 const tokens = (s: string) =>
   s.toUpperCase().split(/[^A-Z0-9]+/).filter((t) => t.length >= 3);
 
-export async function verifyDocument(text: string): Promise<DocReport> {
+export async function verifyDocument(text: string, organizationId: string): Promise<DocReport> {
   const chars = text.length;
   if (chars < 20)
     return { ok: false, error: "No readable text found in the document.", findings: [], otherTails: [], chars };
@@ -97,14 +85,14 @@ export async function verifyDocument(text: string): Promise<DocReport> {
             doc: `N${subject}`,
             registry: `cancelled ${fmtDate(gone.cancelDate) ?? "(date unknown)"}`,
             verdict: "flag",
-            detail: `N${subject} is NOT an active US registration — the FAA cancelled it${gone.registrantName ? ` (last registrant: ${gone.registrantName})` : ""}. If this document is offering the aircraft under this tail number, ask why.`,
+            detail: `A cancellation record exists for N${subject}. Check the current registration and serial number before relying on this document.`,
           }
         : {
             label: "Registration",
             doc: `N${subject}`,
             registry: "not found",
             verdict: "flag",
-            detail: `N${subject} does not appear on the FAA registry at all — not active, not cancelled. The tail number may be mistyped in the document.`,
+            detail: `N${subject} was not found in the imported records. Check the tail number and the latest registry update.`,
           },
     );
     return { ok: true, subject, findings, otherTails, chars };
@@ -116,16 +104,17 @@ export async function verifyDocument(text: string): Promise<DocReport> {
     .where(eq(schema.faaAircraftRef.code, reg.mfrMdlCode))
     .limit(1);
 
+  const type = identifyModel(ref?.make, ref?.model, reg.serialNumber);
   const aircraftTitle =
-    [reg.yearMfr, ref?.make, ref?.model].filter(Boolean).join(" ") ||
+    [reg.yearMfr, ref?.make, type.name].filter(Boolean).join(" ") ||
     `N${subject}`;
 
   findings.push({
     label: "Registration",
     doc: `N${subject}`,
-    registry: "active on the FAA registry",
+    registry: dataMode() === "sample" ? "sample registry" : "imported FAA registry",
     verdict: "match",
-    detail: `N${subject} is a live US registration: ${aircraftTitle}, serial ${reg.serialNumber}.`,
+    detail: `N${subject} is listed as ${aircraftTitle}, serial ${reg.serialNumber || "not recorded"}.`,
   });
 
   // ---- Registration expiry ------------------------------------
@@ -138,8 +127,8 @@ export async function verifyDocument(text: string): Promise<DocReport> {
       registry: expiry,
       verdict: expired ? "flag" : "info",
       detail: expired
-        ? `The FAA registration EXPIRED on ${expiry}. The aircraft cannot legally fly until renewed — worth raising before any deal.`
-        : `Registration is current through ${expiry}.`,
+        ? `The recorded expiration date (${expiry}) has passed. Check for a renewal.`
+        : `The recorded expiration date is ${expiry}.`,
     });
   }
 
@@ -148,7 +137,10 @@ export async function verifyDocument(text: string): Promise<DocReport> {
     up.match(/(?:S\/N|S\.N\.|SN|SERIAL(?:\s*(?:NO|NUMBER|#))?)[:.#\s]+([A-Z0-9-]{2,15})\b/)?.[1] ??
     null;
   const norm = (s: string) => s.replace(/[^A-Z0-9]/g, "");
-  if (serialClaim) {
+  if (!reg.serialNumber) {
+    findings.push({ label: "Serial number", doc: serialClaim, registry: null, verdict: "unverifiable",
+      detail: "No serial number is available in this registry record." });
+  } else if (serialClaim) {
     const same = norm(serialClaim) === norm(reg.serialNumber.toUpperCase());
     findings.push({
       label: "Serial number",
@@ -156,8 +148,8 @@ export async function verifyDocument(text: string): Promise<DocReport> {
       registry: reg.serialNumber,
       verdict: same ? "match" : "mismatch",
       detail: same
-        ? "The serial number in the document matches the FAA record for this tail."
-        : `The document says serial ${serialClaim}, but the FAA has N${subject} as serial ${reg.serialNumber}. Either the document describes a DIFFERENT airframe, or a spec was copied from another aircraft. This must be resolved before anything else.`,
+        ? "The serial number matches the registration."
+        : `The document says ${serialClaim}; the registration says ${reg.serialNumber}. Confirm which aircraft the document describes.`,
     });
   } else {
     findings.push({
@@ -165,7 +157,7 @@ export async function verifyDocument(text: string): Promise<DocReport> {
       doc: null,
       registry: reg.serialNumber,
       verdict: "unverifiable",
-      detail: `The document does not state a serial number. The FAA record for N${subject} is serial ${reg.serialNumber} — ask for it in writing; the serial, not the tail, identifies the airframe.`,
+      detail: `No serial number was detected. Ask the seller to confirm ${reg.serialNumber}.`,
     });
   }
 
@@ -187,16 +179,8 @@ export async function verifyDocument(text: string): Promise<DocReport> {
         registry: String(reg.yearMfr),
         verdict: same ? "match" : "mismatch",
         detail: same
-          ? "The stated year matches the FAA record."
-          : `The document says ${yearClaim}; the FAA says ${reg.yearMfr}. A one-year gap is sometimes a delivery-vs-manufacture quibble — anything more is misrepresentation of age.`,
-      });
-    } else if (up.includes(String(reg.yearMfr))) {
-      findings.push({
-        label: "Year of manufacture",
-        doc: String(reg.yearMfr),
-        registry: String(reg.yearMfr),
-        verdict: "match",
-        detail: `The FAA year (${reg.yearMfr}) appears in the document.`,
+          ? "The stated year matches the registry."
+          : `The document says ${yearClaim}; the registry says ${reg.yearMfr}. Check whether the document uses the delivery year.`,
       });
     } else {
       findings.push({
@@ -204,23 +188,25 @@ export async function verifyDocument(text: string): Promise<DocReport> {
         doc: null,
         registry: String(reg.yearMfr),
         verdict: "unverifiable",
-        detail: `The document never states the year. FAA record: ${reg.yearMfr}.`,
+        detail: `No year of manufacture was identified. The registry lists ${reg.yearMfr}.`,
       });
     }
   }
 
   // ---- Make / model --------------------------------------------
   if (ref) {
-    const modelToks = [...new Set([...tokens(ref.make), ...tokens(ref.model)])];
-    const hit = modelToks.filter((t) => up.includes(t));
+    const words = new Set(up.split(/[^A-Z0-9]+/));
+    const hit = refToks.filter(t => words.has(t));
+    const model = (type.name ?? ref.model).toUpperCase().split(/[^A-Z0-9]+/).filter(Boolean);
+    const matches = model.length > 0 && model.every(t => words.has(t));
     findings.push({
       label: "Make & model",
-      doc: hit.length ? hit.join(", ") : null,
+      doc: matches ? type.name : hit.join(", ") || null,
       registry: `${ref.make} ${ref.model}`,
-      verdict: hit.length ? "match" : "mismatch",
-      detail: hit.length
-        ? `The document's type matches the FAA record (${ref.make} ${ref.model}).`
-        : `Nothing in the document matches the FAA type for this tail (${ref.make} ${ref.model}). The document may describe a different aircraft than the tail number it quotes.`,
+      verdict: type.serialRule ? "flag" : matches ? "match" : "unverifiable",
+      detail: type.serialRule ? `${type.name}: ${type.serialRule.reason}` : matches
+        ? "The registered model appears in the document."
+        : "The registered model was not identified. Check the exact model and variant.",
     });
   }
 
@@ -237,12 +223,11 @@ export async function verifyDocument(text: string): Promise<DocReport> {
       verdict: "info",
       detail: named
         ? `The registered owner (${reg.registrantName}) is referenced in the document.`
-        : `The FAA registered owner is ${reg.registrantName}${reg.city ? ` of ${reg.city}, ${reg.state ?? ""}`.trimEnd() : ""} — the document never names them. Normal for broker sheets, but confirm the seller actually controls the title.`,
+        : "The registered name was not identified. Confirm the seller’s authority separately.",
     });
   }
 
-  // ---- Title history -------------------------------------------
-  const priorCount = await db
+  const priorCount = reg.serialNumber ? await db
     .select({ n: sql<number>`count(*)::int` })
     .from(schema.faaDereg)
     .where(
@@ -251,19 +236,19 @@ export async function verifyDocument(text: string): Promise<DocReport> {
         eq(schema.faaDereg.mfrMdlCode, reg.mfrMdlCode),
       ),
     )
-    .then((r) => r[0]?.n ?? 0);
+    .then((r) => r[0]?.n ?? 0) : 0;
   findings.push({
-    label: "US title history",
+    label: "Prior US registrations",
     doc: null,
     registry:
       priorCount === 0
-        ? "no prior cancelled registrations"
+        ? "no matching records"
         : `${priorCount} prior registration${priorCount === 1 ? "" : "s"}`,
     verdict: "info",
     detail:
       priorCount === 0
-        ? "This airframe has never had a cancelled US registration — a clean, single-thread US history."
-        : `This airframe appears ${priorCount} time${priorCount === 1 ? "" : "s"} in the FAA cancellation file — it has changed registration before. Ask for the full chain of title.`,
+        ? "No cancellations matched the serial number and model code in this dataset. This does not establish clear title."
+        : "The cancellation file contains matching records. Request a title search before closing.",
   });
 
   // ---- Hours claims vs observed radar --------------------------
@@ -272,7 +257,7 @@ export async function verifyDocument(text: string): Promise<DocReport> {
     up.match(/(?:TTAF|TOTAL\s*TIME|AFTT)[:.\s]+([\d,]{3,7}(?:\.\d)?)/)?.[1] ??
     null;
   const icao = reg.modeSCodeHex?.trim().toLowerCase() || null;
-  const radar = icao
+  const radar = hoursClaim && icao && dataMode() !== "registry"
     ? await db
         .select({
           sessions: sql<number>`count(*)::int`,
@@ -287,29 +272,31 @@ export async function verifyDocument(text: string): Promise<DocReport> {
       label: "Airframe hours",
       doc: `${hoursClaim} hours`,
       registry: radar?.sessions
-        ? `${radar.sessions} flight sessions on our radar${radar.last ? `, last ${radar.last}` : ""}`
-        : "no radar history yet",
+        ? `${radar.sessions} observed sessions${radar.last ? `, last ${radar.last}` : ""}`
+        : "no observations available",
       verdict: "unverifiable",
-      detail: `Hour totals are self-reported — no public register confirms them. Only the logbooks can. Context: our live radar has observed ${radar?.sessions ?? 0} flight session${radar?.sessions === 1 ? "" : "s"} for this airframe${radar?.last ? ` (last seen ${radar.last})` : ""}. If the seller claims it "barely flies," the radar record is your cross-examination.`,
+      detail: "Check total time against the logbooks. Observed sessions do not measure flight hours.",
     });
   }
 
   // ---- Asking price vs your own listing ------------------------
-  const priceClaim = [...up.matchAll(/\$\s?([\d,]{4,12})(?:\s?(?:USD|MM?|MILLION))?/g)]
-    .map((m) => {
-      let n = Number(m[1].replace(/,/g, ""));
-      if (/MM?|MILLION/.test(m[0]) && n < 1000) n *= 1_000_000;
-      return n;
-    })
-    .filter((n) => n >= 10_000)
-    .sort((a, b) => b - a)[0];
+  const amounts = [...up.matchAll(/(?:(ASK(?:ING)?(?: PRICE)?|LIST PRICE|PRICE)\s*[:=-]?\s*)?\$\s*(\d+(?:,\d{3})*(?:\.\d+)?)(?:\s*(MILLION|MM|M|K)\b)?(?!\d|[,.]\d)/g)];
+  const asks = amounts.filter(m => m[1]);
+  const prices = new Set((asks.length ? asks : amounts).map(m => parsePrice(m[2] + (m[3] === "K" ? "K" : m[3] ? "M" : ""))));
+  const priceClaim = prices.size === 1 ? [...prices][0] : null;
+  if (prices.size > 1) findings.push({
+    label: "Asking price", doc: "multiple amounts", registry: null, verdict: "unverifiable",
+    detail: "More than one price appears in the document. Confirm the asking price before comparing.",
+  });
   if (priceClaim) {
     const [mine] = await db
       .select({ asking: schema.listings.askingUsd, status: schema.listings.status })
       .from(schema.listings)
       .where(
         and(
+          eq(schema.listings.organizationId, organizationId),
           eq(schema.listings.nNumber, subject),
+          eq(schema.listings.kind, "sale"),
           eq(schema.listings.status, "active"),
         ),
       )
@@ -323,7 +310,7 @@ export async function verifyDocument(text: string): Promise<DocReport> {
         verdict: same ? "match" : "flag",
         detail: same
           ? "The price in the document matches your live listing."
-          : `The document says $${priceClaim.toLocaleString()}, but YOUR live listing for N${subject} says $${mine.asking.toLocaleString()}. One of them is stale — fix it before a client sees both.`,
+          : `The document and your active listing for N${subject} have different prices. Confirm the current ask before sharing.`,
       });
     } else {
       findings.push({

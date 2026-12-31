@@ -10,49 +10,15 @@
  * (useful when opensky-network.org resets long transfers — download with
  * curl.exe --retry 10 -C - first, then ingest from disk).
  */
+import { parseCsv, runImport } from "./registry-source";
 import { readFile } from "node:fs/promises";
-import { eq } from "drizzle-orm";
+import { eq, isNotNull } from "drizzle-orm";
 import { db, schema } from "../src/db";
 import { countryFromIcao24 } from "../src/lib/icao-country";
+import { requireOpenSky } from "../src/lib/data-mode";
 
 const URL = "https://opensky-network.org/datasets/metadata/aircraftDatabase.csv";
 const BATCH = 500;
-
-/** Streaming-friendly CSV parser that handles quoted fields with commas,
- *  escaped quotes ("") and newlines inside quotes. */
-function parseCsv(text: string): string[][] {
-  const rows: string[][] = [];
-  let row: string[] = [];
-  let field = "";
-  let inQuotes = false;
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (inQuotes) {
-      if (c === '"') {
-        if (text[i + 1] === '"') {
-          field += '"';
-          i++;
-        } else inQuotes = false;
-      } else field += c;
-    } else if (c === '"') {
-      inQuotes = true;
-    } else if (c === ",") {
-      row.push(field);
-      field = "";
-    } else if (c === "\n" || c === "\r") {
-      if (c === "\r" && text[i + 1] === "\n") i++;
-      row.push(field);
-      field = "";
-      if (row.length > 1 || row[0] !== "") rows.push(row);
-      row = [];
-    } else field += c;
-  }
-  if (field.length > 0 || row.length > 0) {
-    row.push(field);
-    if (row.length > 1 || row[0] !== "") rows.push(row);
-  }
-  return rows;
-}
 
 const clean = (v: string | undefined): string | null => {
   const t = (v ?? "").trim().replace(/^'+|'+$/g, "");
@@ -60,11 +26,9 @@ const clean = (v: string | undefined): string | null => {
 };
 
 async function main() {
+  requireOpenSky();
   const started = Date.now();
-  const [run] = await db
-    .insert(schema.ingestRuns)
-    .values({ source: "world-registry" })
-    .returning();
+  const [run] = await db.insert(schema.ingestRuns).values({ source: "world-registry" }).returning();
 
   try {
     let text: string;
@@ -74,6 +38,7 @@ async function main() {
     } else {
       console.log(`Downloading ${URL} (~95 MB)...`);
       const res = await fetch(URL, {
+        signal: AbortSignal.timeout(120_000),
         headers: { "User-Agent": "Mozilla/5.0 (ALTIMETER data ingestion)" },
       });
       if (!res.ok) throw new Error(`Download failed: HTTP ${res.status}`);
@@ -86,6 +51,7 @@ async function main() {
     const col = (name: string) => headers.indexOf(name);
     const iIcao = col("icao24");
     const iReg = col("registration");
+    const iSerial = col("serialnumber");
     const iMfr = col("manufacturername");
     const iModel = col("model");
     const iType = col("typecode");
@@ -98,66 +64,70 @@ async function main() {
     console.log(`Headers: ${headers.join(" | ")}`);
     console.log(`${all.length - 1} aircraft. Loading...`);
 
-    await db.delete(schema.worldAircraft);
-    let loaded = 0;
-    const seen = new Set<string>();
-    let chunk: (typeof schema.worldAircraft.$inferInsert)[] = [];
-    for (let i = 1; i < all.length; i++) {
-      const r = all[i];
-      const icao = clean(r[iIcao])?.toLowerCase();
-      if (!icao || icao.length !== 6 || seen.has(icao)) continue;
-      seen.add(icao);
-      chunk.push({
-        icao24: icao,
-        registration: clean(r[iReg]),
-        manufacturer: clean(r[iMfr]),
-        model: clean(r[iModel]),
-        typecode: clean(r[iType]),
-        operator: clean(r[iOperator]),
-        owner: clean(r[iOwner]),
-        // Country of registry is derived from the ICAO 24-bit address block —
-        // authoritative and always present, unlike the CSV metadata.
-        country: countryFromIcao24(icao),
-        built: clean(r[iBuilt]),
-        categoryDescription: clean(r[iCat]),
-      });
-      if (chunk.length >= BATCH) {
-        await db.insert(schema.worldAircraft).values(chunk);
-        loaded += chunk.length;
-        chunk = [];
-        if (loaded % 50000 === 0)
-          console.log(`  ${loaded} (${((i / all.length) * 100).toFixed(0)}%)`);
+    const count = await db.transaction(async (tx) => {
+      await tx.delete(schema.worldAircraft).where(eq(schema.worldAircraft.source, "OpenSky"));
+      let loaded = 0;
+      const reserved = await tx.select({ address: schema.worldAircraft.icao24 })
+        .from(schema.worldAircraft).where(isNotNull(schema.worldAircraft.icao24));
+      const seen = new Set(reserved.map((r) => r.address));
+      let chunk: (typeof schema.worldAircraft.$inferInsert)[] = [];
+      for (let i = 1; i < all.length; i++) {
+        const r = all[i];
+        const icao = clean(r[iIcao])?.toLowerCase();
+        if (!icao || !/^[0-9a-f]{6}$/.test(icao) || seen.has(icao)) continue;
+        seen.add(icao);
+        chunk.push({
+          icao24: icao,
+          registration: clean(r[iReg]),
+          serialNumber: clean(r[iSerial]),
+          manufacturer: clean(r[iMfr]),
+          model: clean(r[iModel]),
+          typecode: clean(r[iType]),
+          operator: clean(r[iOperator]),
+          owner: clean(r[iOwner]),
+          // Country of registry is derived from the ICAO 24-bit address block —
+          // authoritative and always present, unlike the CSV metadata.
+          country: countryFromIcao24(icao),
+          built: clean(r[iBuilt]),
+          categoryDescription: clean(r[iCat]),
+        });
+        if (chunk.length >= BATCH) {
+          await tx.insert(schema.worldAircraft).values(chunk);
+          loaded += chunk.length;
+          chunk = [];
+          if (loaded % 50000 === 0) console.log(`  ${loaded} (${((i / all.length) * 100).toFixed(0)}%)`);
+        }
       }
-    }
-    if (chunk.length) {
-      await db.insert(schema.worldAircraft).values(chunk);
-      loaded += chunk.length;
-    }
+      if (chunk.length) {
+        await tx.insert(schema.worldAircraft).values(chunk);
+        loaded += chunk.length;
+      }
 
-    await db
-      .update(schema.ingestRuns)
-      .set({
-        status: "ok",
-        rowCount: loaded,
-        finishedAt: new Date(),
-        note: `${loaded} worldwide aircraft (OpenSky metadata db)`,
-      })
-      .where(eq(schema.ingestRuns.id, run.id));
+      if (!loaded) throw new Error("No usable aircraft records. Existing data retained.");
+      await tx
+        .update(schema.ingestRuns)
+        .set({
+          status: "ok",
+          rowCount: loaded,
+          finishedAt: new Date(),
+          note: `${loaded} worldwide aircraft (OpenSky metadata db)`,
+        })
+        .where(eq(schema.ingestRuns.id, run.id));
+      return loaded;
+    });
 
-    console.log(`Done in ${((Date.now() - started) / 1000).toFixed(0)}s. ${loaded} rows.`);
+    console.log(`Done in ${((Date.now() - started) / 1000).toFixed(0)}s. ${count} rows.`);
   } catch (err) {
     await db
       .update(schema.ingestRuns)
-      .set({ status: "failed", finishedAt: new Date(), note: String(err) })
+      .set({
+        status: "failed",
+        finishedAt: new Date(),
+        note: "Worldwide import failed. Check the source and database.",
+      })
       .where(eq(schema.ingestRuns.id, run.id));
     throw err;
   }
 }
 
-main().then(
-  () => process.exit(0),
-  (e) => {
-    console.error(e);
-    process.exit(1);
-  },
-);
+void runImport("world-registry", main);

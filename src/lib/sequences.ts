@@ -1,5 +1,5 @@
 import { and, asc, desc, eq, inArray, lte } from "drizzle-orm";
-import { db, schema } from "@/db";
+import { db, schema, type Database } from "@/db";
 
 // ============================================================
 // MODULE 09 — Outreach sequences.
@@ -47,7 +47,7 @@ export async function dueSteps(orgId: string): Promise<DueStep[]> {
       sequenceName: schema.sequences.name,
       contactName: schema.contacts.name,
       nNumber: schema.contacts.registryNNumber,
-      notes: schema.contacts.notes,
+      company: schema.contacts.company,
     })
     .from(schema.sequenceEnrollments)
     .innerJoin(
@@ -61,6 +61,8 @@ export async function dueSteps(orgId: string): Promise<DueStep[]> {
     .where(
       and(
         eq(schema.sequenceEnrollments.organizationId, orgId),
+        eq(schema.sequences.organizationId, orgId),
+        eq(schema.contacts.organizationId, orgId),
         eq(schema.sequenceEnrollments.status, "active"),
         lte(schema.sequenceEnrollments.nextDueAt, now),
       ),
@@ -86,7 +88,7 @@ export async function dueSteps(orgId: string): Promise<DueStep[]> {
     const seqSteps = (bySeq.get(r.sequenceId) ?? []).sort((a, b) => a.stepNo - b.stepNo);
     const step = seqSteps.find((s) => s.stepNo === r.currentStep);
     if (!step) continue; // step deleted — enrollment is stale, skip safely
-    const aircraft = r.notes?.replace(/^Owns\s+/, "") ?? null;
+    const aircraft = r.nNumber ? `N${r.nNumber}` : null;
     out.push({
       enrollmentId: r.enrollmentId,
       contactId: r.contactId,
@@ -100,7 +102,7 @@ export async function dueSteps(orgId: string): Promise<DueStep[]> {
       rendered: renderTemplate(step.template, {
         name: r.contactName,
         aircraft,
-        company: null,
+        company: r.company,
       }),
       daysOverdue: Math.max(
         0,
@@ -129,19 +131,6 @@ export async function enrollContact(
     .limit(1);
   if (!seq || !contact) return "invalid";
 
-  const existing = await db
-    .select({ id: schema.sequenceEnrollments.id })
-    .from(schema.sequenceEnrollments)
-    .where(
-      and(
-        eq(schema.sequenceEnrollments.contactId, contactId),
-        eq(schema.sequenceEnrollments.sequenceId, sequenceId),
-        eq(schema.sequenceEnrollments.status, "active"),
-      ),
-    )
-    .limit(1);
-  if (existing.length > 0) return "already";
-
   const [firstStep] = await db
     .select()
     .from(schema.sequenceSteps)
@@ -150,33 +139,40 @@ export async function enrollContact(
     .limit(1);
   if (!firstStep) return "invalid"; // a sequence with no steps can't run
 
-  await db.insert(schema.sequenceEnrollments).values({
+  const [enrollment] = await db.insert(schema.sequenceEnrollments).values({
     organizationId: orgId,
     sequenceId,
     contactId,
     currentStep: firstStep.stepNo,
     nextDueAt: new Date(Date.now() + firstStep.daysAfter * 86400000),
-  });
-  return "enrolled";
+  }).onConflictDoNothing().returning({ id: schema.sequenceEnrollments.id });
+  return enrollment ? "enrolled" : "already";
 }
 
 /** Complete the current step → schedule the next, or finish the sequence. */
-export async function advanceEnrollment(enrollmentId: string): Promise<void> {
-  const [enr] = await db
-    .select()
-    .from(schema.sequenceEnrollments)
-    .where(eq(schema.sequenceEnrollments.id, enrollmentId))
+export async function advanceEnrollment(orgId: string, enrollmentId: string, stepNo: number, store: Database = db) {
+  const e = schema.sequenceEnrollments;
+  const active = and(
+    eq(e.organizationId, orgId), eq(e.id, enrollmentId), eq(e.currentStep, stepNo),
+    eq(e.status, "active"), lte(e.nextDueAt, new Date()),
+  );
+  const [enr] = await store
+    .select({ currentStep: e.currentStep, sequenceId: e.sequenceId })
+    .from(e)
+    .innerJoin(schema.sequences, eq(schema.sequences.id, e.sequenceId))
+    .innerJoin(schema.contacts, eq(schema.contacts.id, e.contactId))
+    .where(and(active, eq(schema.sequences.organizationId, orgId), eq(schema.contacts.organizationId, orgId)))
     .limit(1);
-  if (!enr || enr.status !== "active") return;
+  if (!enr) return false;
 
-  const steps = await db
+  const steps = await store
     .select()
     .from(schema.sequenceSteps)
     .where(eq(schema.sequenceSteps.sequenceId, enr.sequenceId))
     .orderBy(asc(schema.sequenceSteps.stepNo));
   const next = steps.find((s) => s.stepNo > enr.currentStep);
 
-  await db
+  const [updated] = await store
     .update(schema.sequenceEnrollments)
     .set(
       next
@@ -187,25 +183,28 @@ export async function advanceEnrollment(enrollmentId: string): Promise<void> {
           }
         : { status: "done", updatedAt: new Date() },
     )
-    .where(eq(schema.sequenceEnrollments.id, enrollmentId));
+    .where(active)
+    .returning({ id: e.id });
+  return Boolean(updated);
 }
 
 /** If the contact has an active enrollment whose DUE step is a call,
  *  logging a call completes that step automatically. */
-export async function autoAdvanceCallStep(contactId: string): Promise<void> {
+export async function autoAdvanceCallStep(orgId: string, contactId: string, store: Database = db): Promise<void> {
   const now = new Date();
-  const enrollments = await db
+  const enrollments = await store
     .select()
     .from(schema.sequenceEnrollments)
     .where(
       and(
+        eq(schema.sequenceEnrollments.organizationId, orgId),
         eq(schema.sequenceEnrollments.contactId, contactId),
         eq(schema.sequenceEnrollments.status, "active"),
         lte(schema.sequenceEnrollments.nextDueAt, now),
       ),
     );
   for (const enr of enrollments) {
-    const [step] = await db
+    const [step] = await store
       .select()
       .from(schema.sequenceSteps)
       .where(
@@ -215,20 +214,22 @@ export async function autoAdvanceCallStep(contactId: string): Promise<void> {
         ),
       )
       .limit(1);
-    if (step?.kind === "call") await advanceEnrollment(enr.id);
+    if (step?.kind === "call") await advanceEnrollment(orgId, enr.id, enr.currentStep, store);
   }
 }
 
-export async function stopEnrollment(enrollmentId: string): Promise<void> {
-  await db
+export async function stopEnrollment(orgId: string, enrollmentId: string) {
+  const [updated] = await db
     .update(schema.sequenceEnrollments)
     .set({ status: "stopped", updatedAt: new Date() })
     .where(
       and(
+        eq(schema.sequenceEnrollments.organizationId, orgId),
         eq(schema.sequenceEnrollments.id, enrollmentId),
         eq(schema.sequenceEnrollments.status, "active"),
       ),
-    );
+    ).returning({ id: schema.sequenceEnrollments.id });
+  return Boolean(updated);
 }
 
 /** Everything the /sequences page needs in one shot. */
@@ -263,7 +264,7 @@ export async function sequenceOverview(orgId: string) {
       schema.contacts,
       eq(schema.contacts.id, schema.sequenceEnrollments.contactId),
     )
-    .where(eq(schema.sequenceEnrollments.organizationId, orgId))
+    .where(and(eq(schema.sequenceEnrollments.organizationId, orgId), eq(schema.contacts.organizationId, orgId)))
     .orderBy(desc(schema.sequenceEnrollments.createdAt));
 
   return { seqs, steps, enrollments };

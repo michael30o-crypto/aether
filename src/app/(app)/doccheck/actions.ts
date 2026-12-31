@@ -1,6 +1,8 @@
 "use server";
 
 import { verifyDocument, type DocReport } from "@/lib/doccheck";
+import { requireSession } from "@/lib/session";
+import { takeSlot } from "@/lib/limits";
 
 export type AnalyzeState = { report: DocReport | null; fileName: string | null };
 
@@ -10,6 +12,10 @@ export async function analyzeDocument(
   _prev: AnalyzeState,
   formData: FormData,
 ): Promise<AnalyzeState> {
+  const { org, user } = await requireSession();
+  if (!(await takeSlot("verify", user.id, 15, 60))) {
+    return { fileName: null, report: { ok: false, error: "Please wait a minute before checking another file.", findings: [], otherTails: [], chars: 0 } };
+  }
   const pasted = String(formData.get("pasted") ?? "").trim();
   const file = formData.get("file");
 
@@ -67,5 +73,7 @@ export async function analyzeDocument(
       },
     };
 
-  return { fileName, report: await verifyDocument(text) };
+  if (text.length > 250_000)
+    return { fileName, report: { ok: false, error: "Check a shorter excerpt (up to 250,000 characters).", findings: [], otherTails: [], chars: text.length } };
+  return { fileName, report: await verifyDocument(text, org.id) };
 }

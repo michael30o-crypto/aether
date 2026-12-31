@@ -1,0 +1,566 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AETHER — Project Playbook</title>
+<style>
+  :root {
+    --bg: #0b0e13;
+    --panel: #12161f;
+    --panel2: #1a2030;
+    --line: #232b3d;
+    --ink: #e8ecf4;
+    --mut: #9aa5bd;
+    --dim: #9fafc3;
+    --acc: #5b9dff;
+    --good: #3fd68f;
+    --warn: #ffb454;
+    --bad: #ff6b6b;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--ink);
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    line-height: 1.6;
+    padding-bottom: 80px;
+  }
+  header {
+    padding: 40px 24px 24px;
+    text-align: center;
+    border-bottom: 1px solid var(--line);
+    background: linear-gradient(180deg, #101624 0%, var(--bg) 100%);
+  }
+  header h1 { font-size: 34px; letter-spacing: 8px; font-weight: 700; }
+  header h1 span { color: var(--acc); }
+  header p { color: var(--mut); margin-top: 8px; font-size: 14px; }
+  header .stamp { color: var(--dim); font-size: 11px; margin-top: 6px; font-family: Consolas, monospace; }
+
+  nav {
+    position: sticky; top: 0; z-index: 10;
+    display: flex; flex-wrap: wrap; justify-content: center; gap: 6px;
+    padding: 12px 16px;
+    background: rgba(11,14,19,.95);
+    border-bottom: 1px solid var(--line);
+    backdrop-filter: blur(6px);
+  }
+  nav button {
+    background: var(--panel); color: var(--mut);
+    border: 1px solid var(--line); border-radius: 20px;
+    padding: 8px 16px; font-size: 13px; cursor: pointer;
+    transition: all .15s;
+  }
+  nav button:hover { color: var(--ink); border-color: var(--acc); }
+  nav button.active { background: var(--acc); color: #0b0e13; border-color: var(--acc); font-weight: 600; }
+
+  main { max-width: 980px; margin: 0 auto; padding: 28px 20px; }
+  section.tab { display: none; }
+  section.tab.active { display: block; animation: fade .25s ease; }
+  @keyframes fade { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+
+  h2 { font-size: 22px; margin-bottom: 6px; }
+  h2 .tag { font-size: 11px; color: var(--dim); font-weight: 400; letter-spacing: 2px; margin-left: 10px; }
+  .lead { color: var(--mut); font-size: 14px; margin-bottom: 22px; }
+
+  .card {
+    background: var(--panel); border: 1px solid var(--line);
+    border-radius: 10px; padding: 18px 20px; margin-bottom: 14px;
+  }
+  .card h3 { font-size: 15px; margin-bottom: 6px; }
+  .card p, .card li { font-size: 14px; color: var(--mut); }
+  .card ul { padding-left: 20px; margin-top: 6px; }
+  .card li { margin-bottom: 5px; }
+  .card b, .card strong { color: var(--ink); }
+
+  /* accordions */
+  details {
+    background: var(--panel); border: 1px solid var(--line);
+    border-radius: 10px; margin-bottom: 10px; overflow: hidden;
+  }
+  details summary {
+    cursor: pointer; padding: 14px 18px; font-size: 15px; font-weight: 600;
+    list-style: none; display: flex; align-items: center; gap: 10px;
+    user-select: none;
+  }
+  details summary::before { content: "▸"; color: var(--acc); transition: transform .15s; }
+  details[open] summary::before { transform: rotate(90deg); }
+  details summary:hover { background: var(--panel2); }
+  details .body { padding: 0 18px 16px 40px; font-size: 14px; color: var(--mut); }
+  details .body b { color: var(--ink); }
+  details .body ul { padding-left: 18px; margin-top: 6px; }
+  details .body li { margin-bottom: 5px; }
+
+  .pill {
+    display: inline-block; font-size: 10px; font-weight: 700; letter-spacing: 1px;
+    padding: 2px 9px; border-radius: 10px; vertical-align: middle;
+  }
+  .pill.core { background: rgba(91,157,255,.15); color: var(--acc); border: 1px solid rgba(91,157,255,.4); }
+  .pill.daily { background: rgba(63,214,143,.12); color: var(--good); border: 1px solid rgba(63,214,143,.35); }
+  .pill.closer { background: rgba(255,180,84,.12); color: var(--warn); border: 1px solid rgba(255,180,84,.35); }
+  .pill.ambient { background: rgba(154,165,189,.12); color: var(--mut); border: 1px solid var(--line); }
+  .pill.built { background: rgba(63,214,143,.12); color: var(--good); border: 1px solid rgba(63,214,143,.35); }
+  .pill.idea { background: rgba(255,180,84,.12); color: var(--warn); border: 1px solid rgba(255,180,84,.35); }
+  .pill.paid { background: rgba(255,107,107,.12); color: var(--bad); border: 1px solid rgba(255,107,107,.35); }
+  .pill.free { background: rgba(63,214,143,.12); color: var(--good); border: 1px solid rgba(63,214,143,.35); }
+
+  table { width: 100%; border-collapse: collapse; margin: 10px 0; font-size: 13px; }
+  th { text-align: left; color: var(--dim); font-weight: 600; font-size: 11px; letter-spacing: 1px; text-transform: uppercase; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+  td { padding: 9px 10px; border-bottom: 1px solid var(--line); color: var(--mut); vertical-align: top; }
+  td:first-child { color: var(--ink); font-weight: 600; }
+  tr:last-child td { border-bottom: none; }
+
+  .callout {
+    border-left: 3px solid var(--acc); background: var(--panel2);
+    padding: 12px 16px; border-radius: 0 8px 8px 0; margin: 14px 0;
+    font-size: 14px; color: var(--mut);
+  }
+  .callout.warn { border-left-color: var(--warn); }
+  .callout.good { border-left-color: var(--good); }
+  .callout b { color: var(--ink); }
+
+  .steps { counter-reset: step; }
+  .step {
+    position: relative; padding: 16px 18px 16px 62px; margin-bottom: 10px;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+  }
+  .step::before {
+    counter-increment: step; content: counter(step);
+    position: absolute; left: 18px; top: 16px;
+    width: 28px; height: 28px; border-radius: 50%;
+    background: var(--acc); color: #0b0e13; font-weight: 700; font-size: 14px;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .step h3 { font-size: 15px; }
+  .step p { font-size: 13px; color: var(--mut); margin-top: 3px; }
+  .step .cost { font-family: Consolas, monospace; font-size: 12px; color: var(--warn); margin-top: 5px; }
+
+  .total-band {
+    background: var(--panel2); border: 1px solid var(--acc); border-radius: 10px;
+    padding: 16px 20px; margin-top: 18px; font-size: 14px; color: var(--mut);
+  }
+  .total-band b { color: var(--ink); }
+  @media (max-width: 600px) {
+    nav { position: static; padding-inline: 10px; }
+    nav button, summary { min-height: 44px; }
+    main { padding: 18px 12px; overflow-wrap: anywhere; }
+    table { table-layout: fixed; }
+    table :is(th, td) { padding: 8px 4px; vertical-align: top; }
+    details .body { padding-inline: 16px; }
+  }
+
+  code {
+    background: var(--panel2); border: 1px solid var(--line); border-radius: 4px;
+    padding: 1px 6px; font-family: Consolas, monospace; font-size: 12.5px; color: var(--acc);
+  }
+  .oneliner {
+    text-align: center; font-size: 16px; color: var(--ink);
+    background: var(--panel2); border: 1px dashed var(--acc);
+    padding: 16px; border-radius: 10px; margin: 18px 0;
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>A E T H E R <span>◆</span></h1>
+  <p>Aviation Deal Intelligence — Project Playbook</p>
+  <p class="stamp">Local registry · Use test documents only</p>
+</header>
+
+<nav>
+  <button class="active" data-tab="what">Start here</button>
+  <button data-tab="features">Features</button>
+  <button data-tab="valuation">How pricing works</button>
+  <button data-tab="data">Data sources</button>
+  <button data-tab="market">Competition</button>
+  <button data-tab="roadmap">Next steps</button>
+  <button data-tab="costs">Costs</button>
+  <button data-tab="ideas">Idea bank</button>
+</nav>
+
+<main>
+
+<!-- ============ WHAT ============ -->
+<section class="tab active" id="what">
+  <h2>Review your first match <span class="tag">REGISTRY WORKSPACE</span></h2>
+  <p class="lead">Create a workspace and check the dashboard’s registry counts and snapshot dates. No brokerage activity is seeded.</p>
+
+  <div class="card">
+    <h3>Does the aircraft fit?</h3>
+    <p>Search Aircraft for <b>Falcon 8X</b>. Some results are registered as Falcon 7X. Check the serial rule and verify the M1000 modification. In Buyers, select <b>International (non-US) → Europe</b> to screen the imported European registers. A budget or age limit excludes aircraft with unknown prices or years. Broker-confirmed asks apply to US listings only.</p>
+  </div>
+
+  <div class="card">
+    <h3>What needs attention today?</h3>
+    <p>Watch a candidate to surface matching buyer mandates on the dashboard. Where you have a contact, log a call. Record seller interest only if the owner actually expressed it. Check <b>Upcoming calls</b> for agreed callbacks.</p>
+  </div>
+
+  <div class="oneliner">
+    Search with Ctrl+K or Cmd+K. On a phone, use the search icon and the More tab. Confirmation sounds are optional.
+  </div>
+
+  <div class="card">
+    <h3>Pilot limits</h3>
+    <ul>
+      <li><b>Registry data:</b> selected national snapshots, not worldwide inventory. Registration country does not establish location or availability. Photos are illustrations. Signup never adds demo records.</li>
+      <li><b>Access:</b> each brokerage has its own workspace. Owners and admins manage membership. Only owners can add admins.</li>
+      <li><b>Not included:</b> commercial data licenses, verified signatures, hosted service, billing or automatic third-party market feeds.</li>
+    </ul>
+  </div>
+</section>
+
+<!-- ============ FEATURES ============ -->
+<section class="tab" id="features">
+  <h2>Features <span class="tag">GROUPED BY CORE IMPORTANCE</span></h2>
+  <p class="lead">Select a feature to see what it does and what still needs to be confirmed.</p>
+
+  <details open>
+    <summary>Registry + Tail Dossiers <span class="pill core">CORE</span></summary>
+    <div class="body">
+      <p>Search by tail, serial or model, then filter by country or region. Open <b>International coverage</b> for the registers, dates and source links. A US record can also include the registrant, related cancellations, recorded observations and an estimate. Some owners withhold details. A registered name does not establish beneficial ownership.</p>
+    </div>
+  </details>
+
+  <details>
+    <summary>Valuations + Market Comps <span class="pill core">CORE</span></summary>
+    <div class="body">
+      <p>Open an aircraft record to inspect its estimate, range, pricing assumptions and comparable count. A curve-only estimate does not represent a market transaction. The confidence label describes model inputs, not an independently verified valuation.</p>
+    </div>
+  </details>
+
+  <details>
+    <summary>Client Matching <span class="pill core">CORE</span></summary>
+    <div class="body">
+      <p>Start with a type or enter the route, passengers, age and range. An airport pair uses straight-line distance only, not usable range with payload. The dashboard prioritizes your listings, direct owner responses and watchlist. The buyer page also searches imported registrations. A match does not mean the aircraft is available.</p>
+    </div>
+  </details>
+
+  <details>
+    <summary>Pipeline <span class="pill daily">DAILY</span></summary>
+    <div class="body"><p>Open a deal from a contact, enter its value and move it through Lead, Qualified, Offer, Diligence and Closing. The total is the sum of recorded USD amounts, not revenue or commission.</p></div>
+  </details>
+
+  <details>
+    <summary>Flight Signals + Prospecting <span class="pill daily">DAILY</span></summary>
+    <div class="body">
+      <p>Follow-ups and scheduled outreach come before changes in observed activity. Check the date and source before contacting anyone. A coverage gap does not establish inactivity or a desire to sell.</p>
+    </div>
+  </details>
+
+  <details>
+    <summary>Clients, Contacts &amp; Listings <span class="pill daily">DAILY</span></summary>
+    <div class="body"><p>The bookkeeping layer. Buyer mandates (want + budget), every owner/lawyer/operator in one rolodex, and your own for-sale inventory with asking prices. Feeds everything above.</p></div>
+  </details>
+
+  <details>
+    <summary>E-Signatures <span class="pill closer">CLOSER</span></summary>
+    <div class="body"><p><b>Test documents only.</b> A link permits one submission and expires after seven days. The pilot records the name, signature image, consent version and original file fingerprint. It does not verify identity or create a signed PDF.</p></div>
+  </details>
+
+  <details>
+    <summary>Doc Check <span class="pill closer">CLOSER</span></summary>
+    <div class="body"><p>Check a spec sheet against imported records and your active sale listing. Review mismatches yourself. The check does not verify aircraft condition, clear title, logbooks or legal completeness.</p></div>
+  </details>
+
+  <details>
+    <summary>Share Links <span class="pill closer">CLOSER</span></summary>
+    <div class="body"><p>Anyone with the link can open the report until you revoke it or 30 days pass. Open the report first to check the message and price. The view counter includes previews and does not identify readers.</p></div>
+  </details>
+
+  <details>
+    <summary>Outreach playbooks <span class="pill daily">DAILY</span></summary>
+    <div class="body"><p>Enroll a contact to schedule call prompts and message drafts. You send the messages yourself. Marking a contact not interested stops active outreach.</p></div>
+  </details>
+
+  <details>
+    <summary>Market scan <span class="pill ambient">OPTIONAL</span></summary>
+    <div class="body"><p>Filter recorded observations by aircraft type, region or days since last seen. No live data is required to try the sample.</p></div>
+  </details>
+
+  <div class="callout good">
+    <b>Try it:</b> Find a buyer, confirm the price source, schedule a callback and open the linked deal.
+  </div>
+</section>
+
+<!-- ============ VALUATION ============ -->
+<section class="tab" id="valuation">
+  <h2>How pricing works <span class="tag">COMPS, IN PLAIN ENGLISH</span></h2>
+  <p class="lead">An estimate is a starting point for a conversation. Verify the aircraft and each price source.</p>
+
+  <div class="card">
+    <h3>What is a "comp"?</h3>
+    <p><b>Comp = comparable sale. Same as real estate.</b> There's no sticker price on a used jet. The only honest answer to "what's a 2013 G550 worth?" is: <i>"one sold in March for $14.8M, another is listed at $17.5M — so around $15–16M."</i> Each of those known prices is a comp. The comps page is the notebook where they live.</p>
+  </div>
+
+  <div class="card">
+    <h3>How the estimate is calculated</h3>
+    <ul>
+      <li><b>Comparables.</b> The model adjusts recorded sale prices and asks for age. Active sale listings in this workspace can also contribute asking prices.</li>
+      <li><b>Depreciation curve.</b> Without comparable evidence a supported model uses assumptions. Where the model or year is missing, the price remains unknown unless there is a recorded ask.</li>
+      <li><b>Condition.</b> Observation gaps and session counts do not change the estimate. Verify hours, maintenance and condition separately.</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h3>How prices are weighted</h3>
+    <ul>
+      <li><b>Newer data outweighs old data.</b> A price from last month says more about today's market than one from two years ago. The math trusts recent comps more (weight fades with a ~9-month half-life; anything over 3 years old is ignored).</li>
+      <li><b>Real sales outweigh asking prices.</b> Asking = what a seller hopes. Sold = what someone actually paid. Sellers ask high, so asking comps are discounted ~6% and weighted less than sold comps.</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h3>What the broker sees</h3>
+    <p>Estimated value, low–high range, confidence grade, how many comps were used, and a bullet list of <b>exactly how the number was built</b> (e.g. "Market data weighted 65% vs curve 35%"). More comps = tighter range = higher confidence. That audit trail is the difference between "trust me" and "here's the evidence."</p>
+  </div>
+</section>
+
+<!-- ============ DATA ============ -->
+<section class="tab" id="data">
+  <h2>Data sources <span class="tag">CHECK BEFORE IMPORTING</span></h2>
+  <p class="lead">Sample records are separate from operational data. Never use them in an appraisal, listing or client transaction.</p>
+
+  <div class="card">
+    <h3>Where do market prices come from?</h3>
+    <p>Users enter observations manually or paste formatted rows into Market. Check the license for every source before copying, storing, calculating with or displaying those prices.</p>
+  </div>
+
+  <div class="card">
+    <h3>Registry and activity coverage</h3>
+    <ul>
+      <li><b>FAA registry:</b> the operator imports periodic snapshots. The FAA allows eligible owners to request withholding of some details.</li>
+      <li><b>ANAC RAB:</b> technical records from Brazil’s public register. Reported transfers retain their original currency and filing date. They are not current asks. No owner or operator identifiers are imported from ANAC.</li>
+      <li><b>Europe:</b> the regional filter covers imported registers from Luxembourg, the Netherlands, Norway and Spain only. These are technical extracts, not lists of private jets for sale. Luxembourg does not publish a build year in this extract.</li>
+      <li><b>Australia and Colombia:</b> full, unsuspended Australian registrations and current Colombian HK/HJ marks. Colombia’s extract does not include build years. See the <a href="../README.md#national-register-sources-and-permissions">source and licensing notes</a>.</li>
+      <li><b>OurAirports:</b> airport coordinates support great-circle distance screening, not flight planning.</li>
+      <li><b>Registration changes:</b> renewals and administrative changes can look like transfers. Do not record a sale without corroborating evidence.</li>
+      <li><b>OpenSky:</b> off by default. Obtain written permission for commercial or operational use, including the intended display and sharing of observations, before enabling it.</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h3>Third-party subscriptions</h3>
+    <ul>
+      <li>JETNET and AMSTAT are not connected automatically. A portal subscription does not establish API, storage or redistribution rights.</li>
+      <li>For permitted imports, use the column order shown in Bulk import. Inspect rejected rows before retrying.</li>
+    </ul>
+  </div>
+
+  <div class="callout warn">
+    <b>Before purchase:</b> request a written quote and review usage rights for the specific service, customers and delivery channels.
+  </div>
+</section>
+
+<!-- ============ MARKET ============ -->
+<section class="tab" id="market">
+  <h2>Competition <span class="tag">"DOES THIS ALREADY EXIST?"</span></h2>
+  <p class="lead">Planning assumptions, not a verified comparison. Validate features and request current quotes before relying on the figures below.</p>
+
+  <div class="card">
+    <h3>What brokers duct-tape together today</h3>
+    <table>
+      <tr><th>Tool</th><th>Covers</th><th>Costs them</th></tr>
+      <tr><td>JETNET / AMSTAT</td><td>data &amp; research</td><td>$5–15k/yr</td></tr>
+      <tr><td>VREF / Aircraft Bluebook</td><td>valuations</td><td>$1–3k/yr</td></tr>
+      <tr><td>Salesforce / HubSpot / spreadsheets</td><td>CRM &amp; pipeline (generic, not aviation-aware)</td><td>$0–10k/yr</td></tr>
+      <tr><td>JetSpy &amp; similar</td><td>flight-activity intel</td><td>$5k+/yr</td></tr>
+      <tr><td>Controller / AircraftExchange</td><td>listings</td><td>listing fees</td></tr>
+      <tr><td>DocuSign</td><td>signing</td><td>$500+/yr</td></tr>
+    </table>
+    <p>Test how often brokers must re-enter the buyer, price or aircraft when switching tools. Aether does not include subscriptions or automatic integrations with these services.</p>
+  </div>
+
+  <div class="card">
+    <h3>Alternatives to compare</h3>
+    <ul>
+      <li>Specialized aviation research platforms.</li>
+      <li>The brokerage’s own workflow and data sources.</li>
+      <li>A configured CRM such as HighLevel, HubSpot or Salesforce.</li>
+    </ul>
+  </div>
+
+  <div class="callout good">
+    <b>Usability comparison:</b> give each broker the same authorized records. Ask them to find an in-budget aircraft, explain the price, log a follow-up and share a report. Alternate which product they use first.
+  </div>
+
+  <div class="callout">
+    Record completion rate, time, mistakes and requests for help on desktop and phone. Do not claim a product is faster or easier based on screenshots alone.
+  </div>
+</section>
+
+<!-- ============ ROADMAP ============ -->
+<section class="tab" id="roadmap">
+  <h2>Next steps <span class="tag">PILOT AND FUTURE WORK</span></h2>
+  <p class="lead">Complete hosting, recovery and privacy checks before external access. Cost figures are historical estimates, not quotes.</p>
+
+  <div class="steps">
+    <div class="step">
+      <h3>Validate account access</h3>
+      <p>Test owner, admin and member access on the hosted origin, including password changes and removal. Define an account recovery process. Keep signup closed outside invitation windows.</p>
+      <div class="cost">Cost: dev time only</div>
+    </div>
+    <div class="step">
+      <h3>Move to a hosted database</h3>
+      <p>The local database (PGlite) is fine for one machine, corrupts if two processes touch it, and can't serve a website. Move to hosted Postgres (Neon/Supabase). Schema already speaks Postgres — this is a config change plus data migration, not a rewrite.</p>
+      <div class="cost">Cost: ~$0–25/mo starter tier</div>
+    </div>
+    <div class="step">
+      <h3>Deploy — make it a real URL</h3>
+      <p>Choose a provider and domain. Verify HTTPS, readiness checks, logs, backups and a restore before inviting a tester. Schedule only authorized feeds.</p>
+      <div class="cost">Cost: ~$20/mo hosting + ~$15/yr domain</div>
+    </div>
+    <div class="step">
+      <h3>Real market data in, authored data out</h3>
+      <p>Use a separate operational database. Verify input quality and obtain permission to use each provider's data before importing it. Never promote the sample registry.</p>
+      <div class="cost">Cost: request a quote for the intended use.</div>
+    </div>
+    <div class="step">
+      <h3>Detected Sales feed</h3>
+      <p>The automation from the Idea Bank: auto-flag likely sales from FAA cert reissues, prefill everything, comp logging becomes one click. Kills most remaining manual work and doubles as a "who just bought a jet" prospecting list.</p>
+      <div class="cost">Cost: dev time only — data is already in the app</div>
+    </div>
+    <div class="step">
+      <h3>Pilot with 1–3 real brokers</h3>
+      <p>Ola's network. Free or cheap in exchange for brutal feedback and permission to use their JETNET exports. Their workflow complaints become the roadmap. Nothing else on this list matters as much as this step.</p>
+      <div class="cost">Cost: your time + maybe comped subscriptions</div>
+    </div>
+    <div class="step">
+      <h3>Transactional email + polish</h3>
+      <p>Sequences need a real sending service (Resend/Postmark) with a warmed domain so outreach lands in inboxes, not spam. Plus the polish list the pilots surface.</p>
+      <div class="cost">Cost: ~$20–100/mo depending on volume</div>
+    </div>
+    <div class="step">
+      <h3>Billing &amp; tier packaging</h3>
+      <p>Stripe + the three tiers (organize / hunt / close — final packaging decided after pilot feedback shows what people actually value). Only build this once someone's ready to pay.</p>
+      <div class="cost">Cost: Stripe takes 2.9% + 30¢ per charge</div>
+    </div>
+    <div class="step">
+      <h3>BYO JETNET API sync</h3>
+      <p>Explore an API connection only after confirming the required commercial, hosting and redistribution rights. No automated sync is currently included.</p>
+      <div class="cost">Cost: dev time only (the broker pays JETNET)</div>
+    </div>
+    <div class="step">
+      <h3>Legal wrapper</h3>
+      <p>LLC/company, terms of service, privacy policy, and a lawyer's hour on the data-license question before charging money. Boring, cheap insurance.</p>
+      <div class="cost">Cost: ~$300–800 formation + ~$500–1,500 legal review</div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ COSTS ============ -->
+<section class="tab" id="costs">
+  <h2>Costs <span class="tag">WHAT THIS ACTUALLY TAKES IN MONEY</span></h2>
+  <p class="lead">Historical planning figures only. Recheck provider terms, resource limits and written quotes. No spending has been authorized by this document.</p>
+
+  <div class="card">
+    <h3>Phase 1 — Get it live <span class="pill free">CHEAP</span></h3>
+    <table>
+      <tr><th>Item</th><th>Cost</th><th>Note</th></tr>
+      <tr><td>Hosting (Vercel Pro)</td><td>~$20/mo</td><td>free tier works for demos</td></tr>
+      <tr><td>Hosted Postgres (Neon/Supabase)</td><td>$0–25/mo</td><td>free tier fits early data</td></tr>
+      <tr><td>Domain</td><td>~$15/yr</td><td>aether-something</td></tr>
+      <tr><td>Email service (Resend/Postmark)</td><td>$0–20/mo</td><td>free tier to start</td></tr>
+      <tr><td><b>Phase total</b></td><td><b>≈ $0–65/mo</b></td><td>demo-ready</td></tr>
+    </table>
+  </div>
+
+  <div class="card">
+    <h3>Phase 2 — Real data <span class="pill paid">THE BIG LINE ITEM</span></h3>
+    <table>
+      <tr><th>Item</th><th>Cost</th><th>Note</th></tr>
+      <tr><td>JETNET or AMSTAT portal seat</td><td>Request a quote</td><td>Check export and storage rights</td></tr>
+      <tr><td>JETNET API license (later)</td><td>Negotiated</td><td>Separate API permission may be needed</td></tr>
+      <tr><td>VREF (optional cross-check)</td><td>$1–3k/yr</td><td>second opinion for valuations</td></tr>
+      <tr><td>Commercial ADS-B data (optional)</td><td>Request a quote</td><td>Written authorization required before enabling live observations</td></tr>
+    </table>
+    <div class="callout good">Use the imported public registers for the pilot. Additional commercial data requires appropriate rights.</div>
+  </div>
+
+  <div class="card">
+    <h3>Phase 3 — Make it a business <span class="pill idea">WHEN CHARGING</span></h3>
+    <table>
+      <tr><th>Item</th><th>Cost</th><th>Note</th></tr>
+      <tr><td>Company formation (LLC)</td><td>$300–800 one-off</td><td>state dependent</td></tr>
+      <tr><td>Legal (ToS, privacy, data-license review)</td><td>$500–1,500 one-off</td><td>before first paying customer</td></tr>
+      <tr><td>Stripe</td><td>2.9% + 30¢/charge</td><td>no fixed cost</td></tr>
+      <tr><td>Scaled hosting + email</td><td>$50–200/mo</td><td>grows with users</td></tr>
+    </table>
+  </div>
+
+  <div class="total-band">
+    <b>Budget separately:</b> hosting, database and restore capacity, licensed data, email, support and privacy review. Do not assume a broker's existing subscription covers Aether.
+  </div>
+</section>
+
+<!-- ============ IDEAS ============ -->
+<section class="tab" id="ideas">
+  <h2>Idea bank <span class="tag">BRAINSTORMED, NOT BUILT — YOUR PARKING LOT</span></h2>
+  <p class="lead">Everything discussed but not yet written in code. Add to this file as ideas come.</p>
+
+  <details open>
+    <summary>Detected Sales feed <span class="pill idea">DESIGNED, READY TO BUILD</span></summary>
+    <div class="body">
+      <p>Auto-scan the FAA registry for registration certs reissued recently on <i>used</i> jets/turboprops (= likely just sold). Feed shows: what sold, when, who bought it, and the app's estimated value. One "Log as comp" button, price prefilled — overwrite if you heard the real number.</p>
+      <ul>
+        <li><b>Why it matters:</b> kills most manual comp entry + free "who just bought a jet" prospecting list (new owners need management, insurance, crew, and trade again in 3–5 yrs).</li>
+        <li><b>Honest limit:</b> cert reissues also happen on routine renewals, so it's "likely sale," not "confirmed sale." Same raw signal JETNET starts from — they add humans to confirm.</li>
+      </ul>
+    </div>
+  </details>
+
+  <details>
+    <summary>BYO JETNET/AMSTAT API sync <span class="pill idea">STRATEGY SET</span></summary>
+    <div class="body"><p>Explore authorized transactions, specs and listings imports. Confirm rights, storage, attribution and deletion requirements first.</p></div>
+  </details>
+
+  <details>
+    <summary>Tier packaging &amp; billing <span class="pill idea">DRAFTED</span></summary>
+    <div class="body">
+      <p>Working draft (rename freely): <b>Tier 1 "Rolodex"</b> — contacts, clients, listings, pipeline (organize your business). <b>Tier 2 "Hunter"</b> — registry, signals, prospecting, sequences, client matching (find deals). <b>Tier 3 "Desk"</b> — valuations, comps, doc check, e-sign, share links, intel (close deals, look institutional). One-liner: <i>Tier 1 organizes, Tier 2 finds, Tier 3 closes.</i> Final split should follow pilot feedback, not this draft.</p>
+    </div>
+  </details>
+
+  <details>
+    <summary>Condition-aware valuations <span class="pill idea">PARTIAL PLUMBING EXISTS</span></summary>
+    <div class="body"><p>Comps table already has a total-time-hours field. Next level: adjust estimates for airframe hours, engine programs (JSSI/ESP), interior year, damage history. Needs richer data (JETNET spec sheets) — natural follow-on to the API sync.</p></div>
+  </details>
+
+  <details>
+    <summary>Days-on-market tracking <span class="pill idea">SKETCH</span></summary>
+    <div class="body"><p>Track asking-price changes and time-on-market for listed aircraft. "This G550 has been listed 9 months and dropped price twice" = seller motivation signal = negotiation leverage for your buyer.</p></div>
+  </details>
+
+  <details>
+    <summary>Asking-price ingestion from public listing sites <span class="pill idea">LEGAL GRAY — PARKED</span></summary>
+    <div class="body"><p>Scraping Controller etc. for asking prices would auto-feed comps, but sits in terms-of-service gray zone. Parked unless a clean feed or partnership appears. Broker CSV exports cover the need meanwhile.</p></div>
+  </details>
+
+  <details>
+    <summary>Housekeeping (small, known) <span class="pill built">TRIVIAL</span></summary>
+    <div class="body"><ul>
+      <li>package.json still named "altimeter" (cosmetic)</li>
+      <li>Maintain the framework and run the release checks after upgrades.</li>
+      <li>Keep fictional comparisons out of operational databases.</li>
+    </ul></div>
+  </details>
+</section>
+
+</main>
+
+<script>
+  const buttons = document.querySelectorAll("nav button");
+  const tabs = document.querySelectorAll("section.tab");
+  buttons.forEach(btn => {
+    btn.addEventListener("click", () => {
+      buttons.forEach(b => b.classList.remove("active"));
+      tabs.forEach(t => t.classList.remove("active"));
+      btn.classList.add("active");
+      document.getElementById(btn.dataset.tab).classList.add("active");
+      window.scrollTo({ top: 0, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
+    });
+  });
+</script>
+
+</body>
+</html>

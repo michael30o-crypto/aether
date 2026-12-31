@@ -1,8 +1,16 @@
 import { and, desc, eq, sql } from "drizzle-orm";
 import { notFound } from "next/navigation";
 import { db, schema } from "@/db";
+import Brand from "@/components/Brand";
+import AircraftBanner from "@/components/AircraftBanner";
+import { activeShare, expiresOn, SHARE_DAYS } from "@/lib/public-links";
+import { usd } from "@/lib/money";
+import { dataMode, observationSource } from "@/lib/data-mode";
+import { identifyModel } from "@/lib/aircraft-models";
+import ModelEvidence from "@/components/ModelEvidence";
 
 export const dynamic = "force-dynamic";
+export const metadata = { title: "Aircraft report" };
 
 const ENGINE_TYPE: Record<string, string> = {
   "1": "Reciprocating",
@@ -24,34 +32,22 @@ function fmtDate(d: string | null | undefined) {
   return `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}`;
 }
 
-function fmtUsd(n: number) {
-  return `$${n.toLocaleString("en-US")}`;
-}
-
 export default async function ClientReport({
   params,
 }: {
   params: Promise<{ token: string }>;
 }) {
   const { token } = await params;
+  if (token.length > 64) notFound();
 
   const [link] = await db
-    .select()
-    .from(schema.shareLinks)
-    .where(
-      and(eq(schema.shareLinks.token, token), eq(schema.shareLinks.revoked, 0)),
-    )
-    .limit(1);
-  if (!link) notFound();
-
-  // Count the view — the broker sees whether the client opened it.
-  await db
     .update(schema.shareLinks)
     .set({
       views: sql`${schema.shareLinks.views} + 1`,
       lastViewedAt: new Date(),
     })
-    .where(eq(schema.shareLinks.id, link.id));
+    .where(activeShare(token)).returning();
+  if (!link) notFound();
 
   const [reg] = await db
     .select()
@@ -66,7 +62,11 @@ export default async function ClientReport({
     .where(eq(schema.faaAircraftRef.code, reg.mfrMdlCode))
     .limit(1);
 
-  const [org] = await db.select().from(schema.organizations).limit(1);
+  const [org] = await db
+    .select()
+    .from(schema.organizations)
+    .where(eq(schema.organizations.id, link.organizationId))
+    .limit(1);
 
   // Prior US registrations of this airframe — title chain depth.
   const priorCount = reg.serialNumber
@@ -84,7 +84,7 @@ export default async function ClientReport({
 
   // Utilization picture from live ADS-B accumulation.
   const icao = reg.modeSCodeHex?.trim().toLowerCase() ?? null;
-  const flightStats = icao
+  const flightStats = icao && dataMode() !== "registry"
     ? await db
         .select({
           sessions: sql<number>`count(*)::int`,
@@ -95,7 +95,7 @@ export default async function ClientReport({
         .then((r) => r[0])
     : null;
 
-  const recentFlights = icao
+  const recentFlights = icao && flightStats?.sessions
     ? await db
         .select()
         .from(schema.flightActivity)
@@ -104,9 +104,10 @@ export default async function ClientReport({
         .limit(5)
     : [];
 
+  const type = identifyModel(ref?.make, ref?.model, reg.serialNumber);
   const title =
     link.headline ??
-    [reg.yearMfr, ref?.make, ref?.model].filter(Boolean).join(" ");
+    [reg.yearMfr, ref?.make, type.name].filter(Boolean).join(" ");
   const ownerSince = fmtDate(reg.certIssueDate);
   const airworthy = fmtDate(reg.airworthinessDate);
   const lastFlown = flightStats?.lastSeenEpoch
@@ -120,7 +121,8 @@ export default async function ClientReport({
     ["Airframe", AIRCRAFT_TYPE[ref?.typeAircraft ?? ""] ?? null],
     ["Powerplant", ENGINE_TYPE[ref?.typeEngine ?? ""] ?? null],
     ["Engines", ref?.numEngines ? String(ref.numEngines) : null],
-    ["Seats", ref?.numSeats ? String(ref.numSeats) : null],
+    ["Registry model", ref?.model ?? null],
+    ["Registered type seats (not passenger count)", ref?.numSeats ? String(ref.numSeats) : null],
     [
       "Cruising speed",
       ref?.cruisingSpeed ? `${ref.cruisingSpeed} kt` : null,
@@ -130,43 +132,20 @@ export default async function ClientReport({
   ];
 
   return (
-    <div className="min-h-screen bg-bg">
-      {/* Branding bar */}
-      <div className="border-b border-line bg-bg2">
-        <div className="mx-auto max-w-4xl px-6 py-4 flex items-baseline justify-between">
-          <div className="font-mono font-bold tracking-widest text-ink">
-            <span className="text-acc">▲</span>{" "}
-            {(org?.name ?? "ALTIMETER").toUpperCase()}
-          </div>
-          <div className="text-[11px] font-mono text-dim">
-            AIRCRAFT REPORT · {new Date().toISOString().slice(0, 10)}
-          </div>
-        </div>
-      </div>
-
-      <div className="mx-auto max-w-4xl px-6 py-10">
-        {/* Hero */}
-        <div className="mb-2 text-[11px] font-mono uppercase tracking-widest text-acc">
-          Prepared for you by {org?.name ?? "your broker"}
-        </div>
-        <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
-          <h1 className="text-3xl font-semibold text-ink">{title}</h1>
-          <span className="font-mono text-xl text-acc">N{reg.nNumber}</span>
-        </div>
-        <div className="mt-1 font-mono text-xs text-dim">
-          S/N {reg.serialNumber || "—"}
-        </div>
-
-        {link.askingUsd != null && (
-          <div className="mt-6 inline-block rounded-lg border border-acc/40 bg-acc/5 px-5 py-3">
-            <div className="text-[10px] uppercase tracking-widest text-mut">
-              Asking price
-            </div>
-            <div className="text-2xl font-semibold text-ink">
-              {fmtUsd(link.askingUsd)}
-            </div>
-          </div>
-        )}
+    <main className="public-document">
+      <header className="between"><Brand /><span className="hint">Aircraft report · {link.createdAt.toISOString().slice(0, 10)}</span></header>
+      <div>
+        {dataMode() === "sample" && <p className="attention pad mb-4">Sample report. Aircraft, prices and activity are illustrative only.</p>}
+        <AircraftBanner>
+          <p className="eyebrow">Presented by {org?.name ?? "Your broker"}</p>
+          <h1>N{reg.nNumber}</h1>
+          <p className="model">{title}</p>
+          <p>Serial {reg.serialNumber || "not recorded"}</p>
+          {link.askingUsd != null && <p className="price-line">Broker-provided ask · {usd(link.askingUsd, true)}</p>}
+        </AircraftBanner>
+        {type.profile && <div className="mt-3"><ModelEvidence {...type} />
+          <p className="hint mt-1">Model references only. Verify the specific aircraft’s configuration and range with the broker.</p>
+        </div>}
 
         {link.note && (
           <div className="mt-6 rounded-lg border-l-2 border-acc bg-panel px-5 py-4 text-sm leading-relaxed text-ink">
@@ -176,13 +155,12 @@ export default async function ClientReport({
             </div>
           </div>
         )}
-
         {/* Specifications */}
-        <div className="mt-10 rounded-lg border border-line bg-panel">
+        <div className="mt-6 rounded-lg border border-line bg-panel">
           <div className="border-b border-line px-5 py-3 text-[11px] uppercase tracking-wider text-mut">
-            Aircraft specifications — FAA registry record
+            Aircraft specifications — {dataMode() === "sample" ? "Sample record" : "FAA registry record"}
           </div>
-          <dl className="grid grid-cols-2 gap-x-8 md:grid-cols-3">
+          <dl className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3">
             {specs
               .filter(([, v]) => v)
               .map(([k, v]) => (
@@ -205,15 +183,10 @@ export default async function ClientReport({
             <div className="px-5 py-4 text-sm leading-relaxed text-ink">
               {priorCount === 0 ? (
                 <>
-                  This airframe has remained{" "}
-                  <span className="text-good">
-                    continuously on the US registry
-                  </span>{" "}
-                  with no cancelled registrations on file.
+                  No matching cancellation records in this dataset.
                 </>
               ) : (
                 <>
-                  Full ownership chain on file:{" "}
                   <span className="font-mono text-acc">{priorCount}</span>{" "}
                   prior US registration{priorCount === 1 ? "" : "s"} of this
                   airframe, traceable by serial number.
@@ -229,12 +202,12 @@ export default async function ClientReport({
 
           <div className="rounded-lg border border-line bg-panel">
             <div className="border-b border-line px-5 py-3 text-[11px] uppercase tracking-wider text-mut">
-              Recent flight activity — live ADS-B
+              Recorded activity · {observationSource()}
             </div>
             <div className="px-5 py-4 text-sm">
               {!flightStats?.sessions ? (
                 <div className="text-dim">
-                  No recent flight activity recorded in our tracking window.
+                  No observations available. This does not establish how often the aircraft flies.
                 </div>
               ) : (
                 <>
@@ -242,18 +215,19 @@ export default async function ClientReport({
                     <span className="text-lg text-ink">
                       {flightStats.sessions}
                     </span>{" "}
-                    flights recorded
+                    observed sessions
                     {lastFlown && (
                       <>
                         {" "}
-                        · last flew{" "}
+                        · last seen{" "}
                         <span className="text-ink">
                           {lastFlown.toISOString().slice(0, 10)}
                         </span>
                       </>
                     )}
                   </div>
-                  <table className="w-full text-xs">
+                  <table className="w-full text-xs" aria-label="Observed sessions">
+                    <thead><tr><th>Date</th><th>Callsign</th><th>Route</th></tr></thead>
                     <tbody className="font-mono">
                       {recentFlights.map((f) => (
                         <tr key={f.id} className="border-t border-line/40">
@@ -279,15 +253,14 @@ export default async function ClientReport({
         {/* Verification footer */}
         <div className="mt-10 border-t border-line pt-5 text-xs leading-relaxed text-dim">
           <div>
-            Every fact on this page is drawn from public primary sources: the
-            FAA Civil Aircraft Registry (verifiable at registry.faa.gov) and
-            live ADS-B transponder data. Nothing is self-reported.
+            {dataMode() === "sample" ? "These are example records." : "Registration details come from imported FAA records."} The broker supplies the message and asking price.
+            Flight observations may be incomplete. Verify title, condition and availability separately.
           </div>
           <div className="mt-2 font-mono text-[10px] uppercase tracking-widest">
-            Prepared by {org?.name ?? "—"} · Powered by ALTIMETER
+            This link expires {expiresOn(link.createdAt, SHARE_DAYS).toISOString().slice(0, 10)}. Views are counted.
           </div>
         </div>
       </div>
-    </div>
+    </main>
   );
 }

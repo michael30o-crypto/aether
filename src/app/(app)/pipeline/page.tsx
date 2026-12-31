@@ -1,175 +1,94 @@
 import Link from "next/link";
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
+import { ArrowUpRight, Columns3, List, Plus } from "lucide-react";
 import { db, schema } from "@/db";
+import { requireSession } from "@/lib/session";
+import { usd } from "@/lib/money";
+import PageHeader from "@/components/PageHeader";
+import { ActionForm } from "@/components/Feedback";
+import { STAGES, stageLabels } from "./stages";
 import { moveDeal, setDealValue } from "./actions";
-import { STAGES } from "./stages";
 
 export const dynamic = "force-dynamic";
+export const metadata = { title: "Pipeline" };
 
-const STAGE_LABEL: Record<string, string> = {
-  lead: "Lead",
-  qualified: "Qualified",
-  offer: "Offer",
-  diligence: "Diligence",
-  closing: "Closing",
-};
-
-function fmtUsd(v: number | null) {
-  if (v == null) return null;
-  if (v >= 1_000_000) return `$${(v / 1_000_000).toFixed(1)}M`;
-  if (v >= 1_000) return `$${Math.round(v / 1_000)}K`;
-  return `$${v}`;
-}
-
-function daysSince(d: Date) {
-  return Math.max(0, Math.floor((Date.now() - d.getTime()) / 86_400_000));
-}
-
-export default async function Pipeline() {
-  const deals = await db
-    .select({
-      id: schema.deals.id,
-      title: schema.deals.title,
-      aircraft: schema.deals.aircraft,
-      stage: schema.deals.stage,
-      valueUsd: schema.deals.valueUsd,
-      updatedAt: schema.deals.updatedAt,
-      contactName: schema.contacts.name,
-      contactNNumber: schema.contacts.registryNNumber,
-    })
-    .from(schema.deals)
-    .leftJoin(schema.contacts, eq(schema.deals.contactId, schema.contacts.id))
-    .orderBy(desc(schema.deals.updatedAt));
-
-  const totalValue = deals.reduce((s, d) => s + (d.valueUsd ?? 0), 0);
-
+export default async function Pipeline({ searchParams }: { searchParams: Promise<{ view?: string; stage?: string }> }) {
+  const { org } = await requireSession();
+  const { stage, view } = await searchParams;
+  const filter = STAGES.find(s => s === stage);
+  const list = view === "list" || filter != null;
+  const d = schema.deals;
+  const c = schema.contacts;
+  const deals = await db.select({
+    id: d.id, title: d.title, aircraft: d.aircraft, value: d.valueUsd, stage: d.stage,
+    updated: d.updatedAt, contact: c.id, tail: c.registryNNumber,
+  }).from(d).leftJoin(c, and(eq(c.id, d.contactId), eq(c.organizationId, org.id)))
+    .where(eq(d.organizationId, org.id)).orderBy(desc(d.updatedAt));
+  const total = deals.reduce((sum, item) => sum + (item.value ?? 0), 0);
+  const today = new Date();
   return (
     <div>
-      <div className="flex items-baseline justify-between mb-6">
-        <h1 className="text-xl font-semibold">Pipeline</h1>
-        <span className="text-xs text-dim font-mono">
-          {deals.length} deals{totalValue > 0 ? ` · ${fmtUsd(totalValue)} in play` : ""}
-        </span>
-      </div>
-
-      {deals.length === 0 ? (
-        <div className="rounded-lg border border-line bg-panel p-8 max-w-xl text-sm text-mut leading-relaxed">
-          <div className="text-[11px] uppercase tracking-wider text-acc mb-3 font-mono">
-            Module 04 — Deal pipeline
-          </div>
-          No deals yet. The flow: find an owner in{" "}
-          <Link href="/intel" className="text-acc hover:text-acc2">
-            Intelligence
-          </Link>{" "}
-          or the{" "}
-          <Link href="/registry" className="text-acc hover:text-acc2">
-            registry
-          </Link>
-          , promote them with + Contact, then open a deal from{" "}
-          <Link href="/contacts" className="text-acc hover:text-acc2">
-            Contacts
-          </Link>{" "}
-          with + Deal. Every deal stays linked to the verified aircraft and
-          owner it came from.
-        </div>
+      <PageHeader title="Pipeline" description={`${deals.length} active · ${usd(total, true)} in recorded deal values`}
+        actions={<Link className="primary-button" href="/contacts"><Plus />Deal from contact</Link>} />
+      {!deals.length ? (
+        <section className="empty surface">
+          <Columns3 /><h2>Open your first deal</h2>
+          <p>Choose a contact and select Open deal. You can record the amount and move it through the five stages here.</p>
+          <Link className="primary-button" href="/contacts">Choose contact <ArrowUpRight /></Link>
+        </section>
       ) : (
-        <div className="grid grid-cols-5 gap-3 items-start">
-          {STAGES.map((stage) => {
-            const col = deals.filter((d) => d.stage === stage);
-            const colValue = col.reduce((s, d) => s + (d.valueUsd ?? 0), 0);
-            return (
-              <div key={stage} className="rounded-lg border border-line bg-bg2">
-                <div className="px-3 py-2.5 border-b border-line flex items-center justify-between">
-                  <span className="text-[11px] uppercase tracking-wider text-mut font-mono">
-                    {STAGE_LABEL[stage]}
-                  </span>
-                  <span className="text-[11px] text-dim font-mono">
-                    {col.length}
-                    {colValue > 0 ? ` · ${fmtUsd(colValue)}` : ""}
-                  </span>
-                </div>
-                <div className="p-2 flex flex-col gap-2 min-h-16">
-                  {col.map((d) => {
-                    const idx = STAGES.indexOf(stage);
+        <>
+          <div className="toolbar">
+            <Link href="/pipeline" className="secondary-button board-view" aria-current={!list ? "page" : undefined}><Columns3 />Board</Link>
+            <Link href="/pipeline?view=list" className="secondary-button" aria-current={list && !filter ? "page" : undefined}><List />All deals</Link>
+            {STAGES.map(s => <Link key={s} className="secondary-button" href={`/pipeline?view=list&stage=${s}`}
+              aria-current={filter === s ? "page" : undefined}>{stageLabels[s]}</Link>)}
+          </div>
+          <div className={`deal-board${list ? " list-mode" : ""}`}>
+            {STAGES.filter(s => !filter || filter === s).map(s => {
+              const items = deals.filter(item => item.stage === s);
+              const subtotal = items.reduce((sum, row) => sum + (row.value ?? 0), 0);
+              return (
+                <section className="deal-column" key={s}>
+                  <div className="between"><h2>{stageLabels[s]} <span className="count">{items.length}</span></h2>
+                    <span className="price">{subtotal ? usd(subtotal) : "—"}</span>
+                  </div>
+                  {items.length === 0 && <p className="hint">No deals in this stage.</p>}
+                  {items.map(item => {
+                    const age = Math.max(0, Math.floor((today.getTime() - item.updated.getTime()) / 86_400_000));
                     return (
-                      <div
-                        key={d.id}
-                        className="rounded border border-line bg-panel p-3"
-                      >
-                        <div className="text-sm text-ink leading-snug">
-                          {d.title}
-                          {daysSince(d.updatedAt) > 7 && d.stage !== "closing" && (
-                            <span className="ml-2 rounded border border-warn/40 px-1.5 py-px text-[9px] font-mono text-warn align-middle">
-                              STALE
-                            </span>
-                          )}
+                      <article className="deal-card surface" id={`deal-${item.id}`} key={item.id}>
+                        <div>
+                          <h3>{item.contact ? <Link href={`/contacts?person=${item.contact}#person`}>{item.title}</Link> : item.title}</h3>
+                          {item.tail ? <Link className="text-link" href={`/registry/N${item.tail}`}>N{item.tail} <ArrowUpRight /></Link>
+                            : item.aircraft && <div className="hint">{item.aircraft}</div>}
+                          <p className={`hint ${age > 7 && s !== "closing" ? "text-warn" : ""}`}>Updated {age ? `${age}d ago` : "today"}</p>
                         </div>
-                        {d.aircraft && (
-                          <div className="text-[11px] text-mut mt-1 leading-snug">
-                            {d.aircraft}
-                          </div>
-                        )}
-                        <div className="flex items-center justify-between mt-2">
-                          <form action={setDealValue} className="flex">
-                            <input type="hidden" name="dealId" value={d.id} />
-                            <input
-                              name="valueUsd"
-                              defaultValue={d.valueUsd ?? ""}
-                              placeholder="$"
-                              className="w-20 rounded border border-line bg-panel2 px-1.5 py-0.5 text-[11px] font-mono text-ink placeholder:text-dim focus:border-acc/60 focus:outline-none"
-                              title="Estimated value (USD) — press Enter"
-                            />
-                          </form>
-                          <span className="text-[10px] text-dim font-mono">
-                            {daysSince(d.updatedAt)}d
-                          </span>
-                        </div>
-                        <div className="flex justify-between mt-2">
-                          {idx > 0 ? (
-                            <form action={moveDeal}>
-                              <input type="hidden" name="dealId" value={d.id} />
-                              <input
-                                type="hidden"
-                                name="stage"
-                                value={STAGES[idx - 1]}
-                              />
-                              <button
-                                type="submit"
-                                className="rounded border border-line bg-panel2 px-2 py-0.5 text-[11px] text-mut hover:text-ink transition-colors"
-                                title={`Back to ${STAGE_LABEL[STAGES[idx - 1]]}`}
-                              >
-                                ◀
-                              </button>
-                            </form>
-                          ) : (
-                            <span />
-                          )}
-                          {idx < STAGES.length - 1 && (
-                            <form action={moveDeal}>
-                              <input type="hidden" name="dealId" value={d.id} />
-                              <input
-                                type="hidden"
-                                name="stage"
-                                value={STAGES[idx + 1]}
-                              />
-                              <button
-                                type="submit"
-                                className="rounded border border-acc/40 bg-acc/10 px-2 py-0.5 text-[11px] text-acc2 hover:bg-acc/20 transition-colors"
-                                title={`Advance to ${STAGE_LABEL[STAGES[idx + 1]]}`}
-                              >
-                                ▶
-                              </button>
-                            </form>
-                          )}
-                        </div>
-                      </div>
+                        <strong className="deal-value">{item.value != null ? usd(item.value, true) : "Value not set"}</strong>
+                        <details>
+                          <summary className="secondary-button">Edit deal</summary>
+                          <ActionForm action={moveDeal} className="field-stack">
+                            <input type="hidden" name="dealId" value={item.id} />
+                            <label>Stage<select name="stage" defaultValue={s}>
+                              {STAGES.map(next => <option value={next} key={next}>{stageLabels[next]}</option>)}
+                            </select></label>
+                            <button className="primary-button">Move deal</button>
+                          </ActionForm>
+                          <ActionForm key={item.value} action={setDealValue} className="field-stack">
+                            <input type="hidden" name="dealId" value={item.id} />
+                            <label>Value (USD)<input name="valueUsd" defaultValue={item.value ?? ""} placeholder="$5.2M" /></label>
+                            <button className="secondary-button">Save value</button>
+                          </ActionForm>
+                          <Link className="text-link" href={`/closing?tab=esign&deal=${item.id}`}>Deal room <ArrowUpRight /></Link>
+                        </details>
+                      </article>
                     );
                   })}
-                </div>
-              </div>
-            );
-          })}
-        </div>
+                </section>
+              );
+            })}
+          </div>
+        </>
       )}
     </div>
   );

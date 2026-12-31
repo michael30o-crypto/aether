@@ -1,9 +1,22 @@
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, gt, sql } from "drizzle-orm";
 import { notFound } from "next/navigation";
 import { db, schema } from "@/db";
+import { requireSession } from "@/lib/session";
+import { dataMode, observationSource } from "@/lib/data-mode";
+import { observationDate } from "@/lib/signals";
+import { aircraftEstimate, estimateBasis, fetchCompsForType } from "@/lib/valuation";
+import { identifyModel } from "@/lib/aircraft-models";
+import { askLabel } from "@/lib/clients";
+import ModelEvidence from "@/components/ModelEvidence";
+import { cutoff, expiresOn, SHARE_DAYS } from "@/lib/public-links";
+import { ActionForm } from "@/components/Feedback";
+import AircraftBanner from "@/components/AircraftBanner";
+import CopyLink from "../../esign/CopyLink";
+import { usd } from "@/lib/money";
 import { addToContacts, addToWatch, createShareLink, revokeShareLink } from "../actions";
 
 export const dynamic = "force-dynamic";
+export const metadata = { title: "Aircraft record" };
 
 const REGISTRANT_TYPE: Record<string, string> = {
   "1": "Individual",
@@ -38,9 +51,10 @@ export default async function AircraftDossier({
   params: Promise<{ tail: string }>;
 }) {
   const { tail } = await params;
+  const { org } = await requireSession();
   // Accept "N126HR", "n126hr", or bare "126HR" — FAA stores without the N.
-  const nNumber = decodeURIComponent(tail).trim().toUpperCase().replace(/^N/, "");
-  if (!nNumber || nNumber.length > 6) notFound();
+  const nNumber = tail.trim().toUpperCase().replace(/^N/, "");
+  if (!/^[1-9][0-9A-Z]{0,4}$/.test(nNumber)) notFound();
 
   const [reg] = await db
     .select()
@@ -98,19 +112,20 @@ export default async function AircraftDossier({
 
   // Flight picture (if this airframe has a Mode S hex).
   const icao = reg.modeSCodeHex?.trim().toLowerCase() ?? null;
-  const flightStats = icao
+  const flightStats = icao && dataMode() !== "registry"
     ? await db
         .select({
           sessions: sql<number>`count(*)::int`,
           lastSeenEpoch: sql<number | null>`extract(epoch from max(${schema.flightActivity.lastSeen}))::double precision`,
           firstSeenEpoch: sql<number | null>`extract(epoch from min(${schema.flightActivity.firstSeen}))::double precision`,
+          nowEpoch: sql<number>`extract(epoch from now())::double precision`,
         })
         .from(schema.flightActivity)
         .where(eq(schema.flightActivity.icao24, icao))
         .then((r) => r[0])
     : null;
 
-  const recentFlights = icao
+  const recentFlights = icao && flightStats?.sessions
     ? await db
         .select()
         .from(schema.flightActivity)
@@ -119,123 +134,126 @@ export default async function AircraftDossier({
         .limit(10)
     : [];
 
-  const [org] = await db.select().from(schema.organizations).limit(1);
-  const watched = org
-    ? await db
-        .select({ id: schema.aircraftWatch.id })
-        .from(schema.aircraftWatch)
-        .where(
-          and(
-            eq(schema.aircraftWatch.organizationId, org.id),
-            eq(schema.aircraftWatch.nNumber, nNumber),
-          ),
-        )
-        .limit(1)
-    : [];
-  const inContacts = org
-    ? await db
-        .select({ id: schema.contacts.id })
-        .from(schema.contacts)
-        .where(
-          and(
-            eq(schema.contacts.organizationId, org.id),
-            eq(schema.contacts.registryNNumber, nNumber),
-          ),
-        )
-        .limit(1)
-    : [];
+  const watched = await db
+    .select({ id: schema.aircraftWatch.id })
+    .from(schema.aircraftWatch)
+    .where(
+      and(
+        eq(schema.aircraftWatch.organizationId, org.id),
+        eq(schema.aircraftWatch.nNumber, nNumber),
+      ),
+    )
+    .limit(1);
+  const inContacts = await db
+    .select({ id: schema.contacts.id })
+    .from(schema.contacts)
+    .where(
+      and(
+        eq(schema.contacts.organizationId, org.id),
+        eq(schema.contacts.registryNNumber, nNumber),
+      ),
+    )
+    .limit(1);
 
   const daysQuiet = flightStats?.lastSeenEpoch
-    ? Math.max(0, Math.floor((Date.now() / 1000 - Number(flightStats.lastSeenEpoch)) / 86400))
+    ? Math.max(
+        0,
+        Math.floor(
+          (Number(flightStats.nowEpoch) - Number(flightStats.lastSeenEpoch)) /
+            86400,
+        ),
+      )
     : null;
   const ownerSince = fmtDate(reg.certIssueDate);
   const held = yearsHeld(reg.certIssueDate);
 
+  const type = identifyModel(ref?.make, ref?.model, reg.serialNumber);
+  const l = schema.listings;
+  const [comps, [listing]] = await Promise.all([
+    ref ? fetchCompsForType(ref.make, type.name, org.id) : [],
+    db.select({ ask: l.askingUsd, confirmed: l.askConfirmedAt, source: l.askSource }).from(l)
+      .where(and(eq(l.organizationId, org.id), eq(l.nNumber, nNumber), eq(l.kind, "sale"), eq(l.status, "active"))),
+  ]);
+  const valuation = ref ? aircraftEstimate({make: ref.make, model: type.name, yearMfr: reg.yearMfr}, comps) : null;
+
   // MODULE 10 — client report links for this aircraft.
-  const shares = org
-    ? await db
-        .select()
-        .from(schema.shareLinks)
-        .where(
-          and(
-            eq(schema.shareLinks.organizationId, org.id),
-            eq(schema.shareLinks.nNumber, nNumber),
-            eq(schema.shareLinks.revoked, 0),
-          ),
-        )
-        .orderBy(desc(schema.shareLinks.createdAt))
-    : [];
+  const shares = await db
+    .select()
+    .from(schema.shareLinks)
+    .where(
+      and(
+        eq(schema.shareLinks.organizationId, org.id),
+        eq(schema.shareLinks.nNumber, nNumber),
+        eq(schema.shareLinks.revoked, 0),
+        gt(schema.shareLinks.createdAt, cutoff(SHARE_DAYS)),
+      ),
+    )
+    .orderBy(desc(schema.shareLinks.createdAt));
 
   return (
-    <div>
-      {/* Header */}
-      <div data-tour="dossier-head" className="mb-6 flex flex-wrap items-baseline gap-3">
-        <h1 className="text-2xl font-semibold font-mono text-acc">N{reg.nNumber}</h1>
-        <span className="text-lg text-ink">
-          {ref ? `${ref.make} ${ref.model}` : "Unknown type"}
-        </span>
-        {reg.yearMfr && <span className="text-sm text-mut">{reg.yearMfr}</span>}
-        <span className="font-mono text-xs text-dim">S/N {reg.serialNumber || "—"}</span>
-        {daysQuiet !== null &&
-          (daysQuiet > 45 ? (
-            <span className="rounded bg-bad/10 px-2 py-0.5 text-xs font-mono text-bad">
-              GONE QUIET · {daysQuiet}d
-            </span>
-          ) : daysQuiet > 21 ? (
-            <span className="rounded bg-warn/10 px-2 py-0.5 text-xs font-mono text-warn">
-              SLOWING · {daysQuiet}d
-            </span>
-          ) : (
-            <span className="rounded bg-good/10 px-2 py-0.5 text-xs font-mono text-good">
-              ACTIVE · flew {daysQuiet}d ago
-            </span>
-          ))}
-        <div className="ml-auto flex gap-1.5">
-          {inContacts.length === 0 ? (
-            <form action={addToContacts}>
+    <div className="dossier">
+      <AircraftBanner>
+        <p className="eyebrow">US registration · {dataMode() === "sample" ? "Sample data" : "FAA"}</p>
+        <h1>N{reg.nNumber}</h1>
+        <p className="model">{[reg.yearMfr, ref?.make, type.name].filter(Boolean).join(" ") || "Unknown type"}</p>
+        <p>Serial {reg.serialNumber || "not recorded"}{ref?.model && ref.model !== type.name && ` · Registered as ${ref.model}`}</p>
+        <p className="price-line">{listing?.ask != null ? `${usd(listing.ask, true)} · ${askLabel(listing.confirmed)}`
+          : valuation ? `${usd(valuation.mid)} · ${estimateBasis(valuation.compCount)}` : "Price unknown"}</p>
+        {listing?.confirmed && <p className="match-note">Confirmed {listing.confirmed.toISOString().slice(0, 10)} · {listing.source}</p>}
+        {!listing && <p className="match-note">No active sale listing in this workspace.</p>}
+      </AircraftBanner>
+      {type.profile && <div className="mt-3"><ModelEvidence {...type} />
+        <p className="hint mt-1">Model specifications only. Confirm this aircraft’s cabin and payload for the intended mission.</p>
+      </div>}
+      {reg.statusCode && !["V", "T"].includes(reg.statusCode) && <p className="note text-warn">FAA status {reg.statusCode}. Verify current registration before outreach. Excluded from buyer matching.</p>}
+      <div className="between my-4">
+        <div className="actions">
+          {inContacts.length === 0 ? reg.registrantName && (
+            <ActionForm action={addToContacts}>
               <input type="hidden" name="nNumber" value={reg.nNumber} />
               <button
                 type="submit"
-                className="rounded border border-good/40 px-3 py-1.5 text-xs text-good hover:bg-good/10 transition-colors"
+                className="secondary-button"
               >
-                + Contact
+                Add owner
               </button>
-            </form>
+            </ActionForm>
           ) : (
             <a
-              href="/contacts"
-              className="rounded border border-line px-3 py-1.5 text-xs text-mut hover:bg-panel2 transition-colors"
+              href={`/contacts?person=${inContacts[0].id}#person`}
+              className="secondary-button"
             >
-              ✓ In contacts
+              View contact
             </a>
           )}
           {reg.modeSCodeHex &&
             (watched.length === 0 ? (
-              <form action={addToWatch}>
+              <ActionForm action={addToWatch}>
                 <input type="hidden" name="nNumber" value={reg.nNumber} />
                 <button
                   type="submit"
-                  className="rounded border border-acc/40 px-3 py-1.5 text-xs text-acc2 hover:bg-acc/10 transition-colors"
+                  className="primary-button"
                 >
-                  ◉ Watch
+                  Watch
                 </button>
-              </form>
+              </ActionForm>
             ) : (
               <a
-                href="/signals"
-                className="rounded border border-line px-3 py-1.5 text-xs text-mut hover:bg-panel2 transition-colors"
+                href={`/prospect?tab=signals#watch-${watched[0].id}`}
+                className="secondary-button"
               >
-                ◉ Watching
+                View watchlist
               </a>
             ))}
         </div>
+        <a href="#reports" className="primary-button">Share report</a>
       </div>
 
       <div className="grid gap-6 lg:grid-cols-2">
         {/* Current owner */}
         <div data-tour="owner" className="rounded-lg border border-line bg-panel">
           <div className="border-b border-line px-4 py-3 text-[11px] uppercase tracking-wider text-mut">
-            Current owner
+            Registered owner
           </div>
           <div className="px-4 py-4 space-y-2 text-sm">
             <div className="text-base font-semibold">
@@ -251,7 +269,7 @@ export default async function AircraftDossier({
             </div>
             <div className="flex flex-wrap gap-x-6 gap-y-1 pt-2 font-mono text-xs text-dim">
               <span>
-                owner since <span className="text-ink">{ownerSince ?? "—"}</span>
+                registration issued <span className="text-ink">{ownerSince ?? "—"}</span>
                 {held && <span className="text-acc"> · {held}</span>}
               </span>
               <span>
@@ -267,9 +285,9 @@ export default async function AircraftDossier({
         </div>
 
         {/* Flight picture */}
-        <div data-tour="flightpic" className="rounded-lg border border-line bg-panel">
+        <div className="surface data-scroll">
           <div className="border-b border-line px-4 py-3 text-[11px] uppercase tracking-wider text-mut">
-            Flight picture
+            Flight observations · {observationSource()}
           </div>
           <div className="px-4 py-4 text-sm">
             {!icao ? (
@@ -279,24 +297,21 @@ export default async function AircraftDossier({
               </div>
             ) : !flightStats?.sessions ? (
               <div className="text-dim">
-                No flights recorded yet.{" "}
-                {watched.length === 0
-                  ? "Add to watchlist — history backfills automatically on the next sync."
-                  : "Watching — history backfills on the next sync (data source quota permitting)."}
+                No observations on file. Coverage and history depend on the data provider.
               </div>
             ) : (
               <>
                 <div className="mb-3 flex gap-6 font-mono text-xs">
                   <span>
                     <span className="text-lg text-ink">{flightStats.sessions}</span>{" "}
-                    <span className="text-dim">flights recorded</span>
+                    <span className="text-dim">recorded sessions</span>
                   </span>
                   <span>
                     <span className="text-lg text-ink">{daysQuiet}</span>{" "}
-                    <span className="text-dim">days since last flight</span>
+                    <span className="text-dim">days since last observation</span>
                   </span>
                 </div>
-                <table className="w-full text-xs">
+                <table className="w-full text-xs" aria-label="Recorded observations">
                   <thead>
                     <tr className="text-left text-[10px] uppercase tracking-wider text-mut">
                       <th className="py-1 pr-3 font-medium">Last seen</th>
@@ -309,11 +324,11 @@ export default async function AircraftDossier({
                     {recentFlights.map((f) => (
                       <tr key={f.id} className="border-t border-line/40">
                         <td className="py-1.5 pr-3 text-mut">
-                          {f.lastSeen?.toISOString().slice(0, 10) ?? "—"}
+                          {observationDate(f.lastSeen)}
                         </td>
                         <td className="py-1.5 pr-3 text-ink">{f.callsign ?? "—"}</td>
-                        <td className="py-1.5 pr-3 text-mut">{f.depAirport ?? "?"}</td>
-                        <td className="py-1.5 text-mut">{f.arrAirport ?? "?"}</td>
+                        <td className="py-1.5 pr-3 text-mut">{f.depAirport ?? "—"}</td>
+                        <td className="py-1.5 text-mut">{f.arrAirport ?? "—"}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -324,24 +339,83 @@ export default async function AircraftDossier({
         </div>
       </div>
 
+      {/* Market valuation */}
+      {valuation && (
+        <div className="mt-6 rounded-lg border border-line bg-panel">
+          <div className="flex items-baseline justify-between border-b border-line px-4 py-3">
+            <span className="text-[11px] uppercase tracking-wider text-mut">
+              {estimateBasis(valuation.compCount)}
+            </span>
+            <a href="/market?tab=comps" className="text-link">
+              manage comps →
+            </a>
+          </div>
+          <div className="flex flex-wrap items-center gap-8 px-4 py-4">
+            <div>
+              <div className="text-[10px] uppercase tracking-widest text-dim">Estimated value</div>
+              <div className="text-2xl font-mono text-ink">
+                {usd(valuation.mid)}
+              </div>
+            </div>
+            <div>
+              <div className="text-[10px] uppercase tracking-widest text-dim">Range</div>
+              <div className="font-mono text-sm text-mut">
+                {usd(valuation.low)} – {usd(valuation.high)}
+              </div>
+            </div>
+            <div>
+              <div className="text-[10px] uppercase tracking-widest text-dim">Confidence</div>
+              <span
+                className={`rounded px-2 py-0.5 font-mono text-xs ${
+                  valuation.confidence === "high"
+                    ? "bg-good/10 text-good"
+                    : valuation.confidence === "medium"
+                      ? "bg-warn/10 text-warn"
+                      : "bg-bad/10 text-bad"
+                }`}
+              >
+                {valuation.compCount ? valuation.confidence.toUpperCase() : "UNVERIFIED"}
+              </span>
+            </div>
+            <div>
+              <div className="text-[10px] uppercase tracking-widest text-dim">Market data</div>
+              <div className="font-mono text-sm text-mut">
+                {valuation.compCount > 0
+                  ? `${valuation.compCount} comp${valuation.compCount === 1 ? "" : "s"} used`
+                  : "no comps — curve only"}
+              </div>
+            </div>
+          </div>
+          <div className="border-t border-line px-4 py-3">
+            <div className="mb-1 text-[10px] uppercase tracking-widest text-dim">
+              How this number was built
+            </div>
+            <ul className="space-y-0.5 font-mono text-[11px] text-mut">
+              {valuation.basis.map((b, i) => (
+                <li key={i}>· {b}</li>
+              ))}
+            </ul>
+            <div className="mt-2 text-[11px] text-dim">
+              Not a certified appraisal. Check the price sources, maintenance records and condition separately.
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Ownership history */}
-      <div data-tour="history" className="mt-6 rounded-lg border border-line bg-panel">
+      <div className="mt-6 surface data-scroll">
         <div className="border-b border-line px-4 py-3 text-[11px] uppercase tracking-wider text-mut">
           Registry history — prior US registrations of this airframe
         </div>
         {priorOwners.length === 0 ? (
           <div className="px-4 py-5 text-sm text-dim">
-            No deregistration events on file — this airframe has stayed
-            continuously on the US registry. The FAA only publishes a separate
-            record when a registration is cancelled (export, N-number change,
-            or scrap), so the current owner record above is the full public
-            trail for this aircraft.
+            No matching cancellations in the imported data. This is not proof of continuous registration or clear title.
           </div>
         ) : (
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-line text-left text-[11px] uppercase tracking-wider text-mut">
-                {["Held until", "Owner", "Location", "Tail then", "Held for"].map((h) => (
+                {["Cancelled", "Registrant", "Location", "Tail", "Registration age"].map((h) => (
                   <th key={h} className="px-4 py-2 font-medium">
                     {h}
                   </th>
@@ -372,7 +446,7 @@ export default async function AircraftDossier({
                   </td>
                   <td className="px-4 py-2 font-mono text-dim">N{o.nNumber}</td>
                   <td className="px-4 py-2 font-mono text-dim">
-                    {yearsHeld(o.airworthinessDate, o.cancelDate) ?? "—"}
+                    Not recorded
                   </td>
                 </tr>
               ))}
@@ -387,7 +461,7 @@ export default async function AircraftDossier({
 
       {/* Owner's fleet */}
       {ownerFleet.length > 0 && (
-        <div data-tour="fleet" className="mt-6 rounded-lg border border-line bg-panel">
+        <div className="mt-6 surface data-scroll">
           <div className="border-b border-line px-4 py-3 text-[11px] uppercase tracking-wider text-mut">
             Owner&apos;s fleet — other aircraft registered to{" "}
             {reg.registrantName}
@@ -414,7 +488,7 @@ export default async function AircraftDossier({
                     </a>
                   </td>
                   <td className="px-4 py-2">
-                    {[a.make, a.model].filter(Boolean).join(" ") || "—"}
+                    {[a.make, identifyModel(a.make, a.model, a.serialNumber).name].filter(Boolean).join(" ") || "—"}
                   </td>
                   <td className="px-4 py-2 font-mono text-mut">{a.yearMfr ?? "—"}</td>
                   <td className="px-4 py-2 font-mono text-dim">{a.serialNumber || "—"}</td>
@@ -426,23 +500,22 @@ export default async function AircraftDossier({
             </tbody>
           </table>
           <div className="border-t border-line px-4 py-2 text-[11px] text-dim">
-            {ownerFleet.length === 12 ? "First 12 shown — " : ""}A multi-aircraft
-            owner is a fleet decision-maker: one relationship, many future deals.
+            {ownerFleet.length === 12 ? "First 12 shown. " : ""}A matching name does not establish common beneficial ownership.
           </div>
         </div>
       )}
 
       {/* MODULE 10 — Client report links */}
-      <div data-tour="share" className="mt-6 rounded-lg border border-line bg-panel">
+      <div id="reports" className="mt-6 surface">
         <div className="border-b border-line px-4 py-3 text-[11px] uppercase tracking-wider text-mut">
-          Client report — branded shareable page for this aircraft
+          Client reports
         </div>
 
         {shares.length > 0 && (
-          <table className="w-full text-sm">
+          <table className="records" aria-label="Active report links">
             <thead>
               <tr className="border-b border-line text-left text-[11px] uppercase tracking-wider text-mut">
-                {["Link", "Asking", "Views", "Last viewed", "Created", ""].map((h) => (
+                {["Link", "Asking", "Views", "Last viewed", "Expires", "Access"].map((h) => (
                   <th key={h} className="px-4 py-2 font-medium">
                     {h}
                   </th>
@@ -458,27 +531,28 @@ export default async function AircraftDossier({
                       target="_blank"
                       className="text-acc underline decoration-acc/30 underline-offset-2 hover:decoration-acc"
                     >
-                      /share/{s.token}
+                      View report
                     </a>
+                    <CopyLink path={`/share/${s.token}`} />
                   </td>
-                  <td className="px-4 py-2 font-mono text-xs text-mut">
+                  <td data-label="Asking" className="px-4 py-2 font-mono text-xs text-mut">
                     {s.askingUsd != null ? `$${s.askingUsd.toLocaleString()}` : "—"}
                   </td>
-                  <td className="px-4 py-2 font-mono text-xs">
+                  <td data-label="Views" className="px-4 py-2 font-mono text-xs">
                     {s.views > 0 ? (
                       <span className="text-good">{s.views}</span>
                     ) : (
                       <span className="text-dim">0</span>
                     )}
                   </td>
-                  <td className="px-4 py-2 font-mono text-xs text-mut">
+                  <td data-label="Last viewed" className="px-4 py-2 font-mono text-xs text-mut">
                     {s.lastViewedAt ? s.lastViewedAt.toISOString().slice(0, 10) : "not yet"}
                   </td>
-                  <td className="px-4 py-2 font-mono text-xs text-dim">
-                    {s.createdAt.toISOString().slice(0, 10)}
+                  <td data-label="Expires" className="px-4 py-2 font-mono text-xs text-dim">
+                    {expiresOn(s.createdAt, SHARE_DAYS).toISOString().slice(0, 10)}
                   </td>
                   <td className="px-4 py-2 text-right">
-                    <form action={revokeShareLink}>
+                    <ActionForm action={revokeShareLink} confirm="Revoke this client link? It will stop working immediately.">
                       <input type="hidden" name="id" value={s.id} />
                       <input type="hidden" name="nNumber" value={reg.nNumber} />
                       <button
@@ -487,7 +561,7 @@ export default async function AircraftDossier({
                       >
                         Revoke
                       </button>
-                    </form>
+                    </ActionForm>
                   </td>
                 </tr>
               ))}
@@ -495,13 +569,14 @@ export default async function AircraftDossier({
           </table>
         )}
 
-        <form action={createShareLink} className="flex flex-wrap items-end gap-3 px-4 py-4">
+        <ActionForm action={createShareLink} className="editor" reset>
           <input type="hidden" name="nNumber" value={reg.nNumber} />
-          <label className="flex-1 min-w-64 text-xs text-mut">
+          <label className="wide">
             Message to your client (optional)
             <input
               name="note"
-              placeholder="e.g. As discussed — clean title chain, one owner since 2019."
+              maxLength={2000}
+              placeholder="What should the buyer review?"
               className="mt-1 w-full rounded border border-line bg-bg2 px-3 py-2 text-sm text-ink placeholder:text-dim focus:border-acc focus:outline-none"
             />
           </label>
@@ -509,6 +584,7 @@ export default async function AircraftDossier({
             Asking price USD (optional)
             <input
               name="askingUsd"
+              defaultValue={listing?.ask ?? ""}
               placeholder="e.g. 4500000"
               inputMode="numeric"
               className="mt-1 w-full rounded border border-line bg-bg2 px-3 py-2 font-mono text-sm text-ink placeholder:text-dim focus:border-acc focus:outline-none"
@@ -516,15 +592,13 @@ export default async function AircraftDossier({
           </label>
           <button
             type="submit"
-            className="rounded border border-acc/40 bg-acc/10 px-4 py-2 text-sm text-acc2 hover:bg-acc/20 transition-colors"
+            className="primary-button"
           >
-            ⧉ Create client link
+            Create client link
           </button>
-        </form>
+        </ActionForm>
         <div className="border-t border-line px-4 py-2 text-[11px] text-dim">
-          The link is public but unguessable — send it to your buyer. Specs,
-          title chain, and flight activity fill in automatically from the
-          registry. Views are counted so you know if they opened it.
+          Anyone with this link can view the report for {SHARE_DAYS} days. It includes your message and asking price, not internal notes. Views include repeat visits.
         </div>
       </div>
     </div>

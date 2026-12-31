@@ -3,10 +3,13 @@ import {
   text,
   uuid,
   integer,
+  doublePrecision,
   bigint,
   timestamp,
   index,
+  uniqueIndex,
 } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
 
 // ============================================================
 // TENANT TABLES — organization_id on every row from migration #1.
@@ -27,8 +30,26 @@ export const users = pgTable("users", {
   email: text("email").notNull().unique(),
   name: text("name").notNull(),
   role: text("role").notNull().default("member"), // owner | admin | member
+  // scrypt hash "salt:hex" — empty string means the account can't log in yet.
+  passwordHash: text("password_hash").notNull().default(""),
   createdAt: timestamp("created_at").notNull().defaultNow(),
 });
+
+export const sessions = pgTable("sessions", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  userId: uuid("user_id")
+    .notNull()
+    .references(() => users.id, { onDelete: "cascade" }),
+  token: text("token").notNull().unique(), // SHA-256 digest, never the cookie itself
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  expiresAt: timestamp("expires_at").notNull(),
+});
+
+export const actionLimits = pgTable("action_limits", {
+  key: text("key").primaryKey(),
+  attempts: integer("attempts").notNull(),
+  resetAt: timestamp("reset_at", { withTimezone: true }).notNull(),
+}, (t) => [index("limits_reset_idx").on(t.resetAt)]);
 
 export const contacts = pgTable(
   "contacts",
@@ -42,7 +63,7 @@ export const contacts = pgTable(
     email: text("email"),
     phone: text("phone"),
     kind: text("kind").notNull().default("owner"), // owner | operator | broker | buyer
-    // Provenance: what makes this contact "verified".
+    // Source of the original record, not verification of beneficial ownership.
     verifiedSource: text("verified_source"), // e.g. "FAA registry"
     registryNNumber: text("registry_n_number"), // link back to faa_registrations
     street: text("street"),
@@ -70,7 +91,10 @@ export const deals = pgTable(
     createdAt: timestamp("created_at").notNull().defaultNow(),
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },
-  (t) => [index("deals_org_idx").on(t.organizationId)],
+  (t) => [
+    index("deals_org_idx").on(t.organizationId),
+    uniqueIndex("deals_contact_unique").on(t.organizationId, t.contactId),
+  ],
 );
 
 // ============================================================
@@ -90,6 +114,7 @@ export const callLogs = pgTable(
       .notNull()
       .references(() => contacts.id),
     outcome: text("outcome").notNull(), // connected | voicemail | no-answer | not-interested
+    sellerResponse: text("seller_response"),
     note: text("note"),
     followUpAt: timestamp("follow_up_at"),
     createdAt: timestamp("created_at").notNull().defaultNow(),
@@ -112,17 +137,30 @@ export const clients = pgTable(
     organizationId: uuid("organization_id")
       .notNull()
       .references(() => organizations.id),
+    contactId: uuid("contact_id").references(() => contacts.id, { onDelete: "set null" }),
     name: text("name").notNull(),
     company: text("company"),
     budgetUsd: bigint("budget_usd", { mode: "number" }),
     wantMake: text("want_make"),
     wantModel: text("want_model"),
     statePref: text("state_pref"),
+    scope: text("scope").notNull().default("us"),
+    countryPref: text("country_pref"),
+    minRangeNm: integer("min_range_nm"),
+    minPassengers: integer("min_passengers"),
+    maxAgeYears: integer("max_age_years"),
+    origin: text("origin"),
+    destination: text("destination"),
+    routeNm: integer("route_nm"),
+    priceBasis: text("price_basis").notNull().default("any"),
     notes: text("notes"),
     status: text("status").notNull().default("active"), // active | paused
     createdAt: timestamp("created_at").notNull().defaultNow(),
   },
-  (t) => [index("clients_org_idx").on(t.organizationId)],
+  (t) => [
+    index("clients_org_idx").on(t.organizationId),
+    index("clients_contact_idx").on(t.organizationId, t.contactId),
+  ],
 );
 
 // ============================================================
@@ -181,6 +219,8 @@ export const sequenceEnrollments = pgTable(
   (t) => [
     index("seq_enroll_org_idx").on(t.organizationId, t.status),
     index("seq_enroll_contact_idx").on(t.contactId),
+    uniqueIndex("seq_active_unique").on(t.organizationId, t.contactId, t.sequenceId)
+      .where(sql`${t.status} = 'active'`),
   ],
 );
 
@@ -189,6 +229,13 @@ export const sequenceEnrollments = pgTable(
 // Source: FAA Civil Aircraft Registry (public, refreshed daily).
 // Every row carries provenance via ingest_runs.
 // ============================================================
+
+export const airports = pgTable("airports", {
+  icao: text("icao").primaryKey(),
+  iata: text("iata"),
+  latitude: doublePrecision("latitude").notNull(),
+  longitude: doublePrecision("longitude").notNull(),
+}, t => [index("airports_iata_idx").on(t.iata)]);
 
 // ACFTREF.txt — manufacturer/model code lookup
 export const faaAircraftRef = pgTable(
@@ -268,16 +315,21 @@ export const faaDereg = pgTable(
 );
 
 // ============================================================
-// WORLD REGISTRY — OpenSky aircraft metadata database.
-// ~500K aircraft worldwide, keyed by the same Mode S hex (icao24)
-// the live radar uses. Covers every country, not just the FAA.
+// National registers may publish no transponder address. Never synthesize one.
 // ============================================================
 
 export const worldAircraft = pgTable(
   "world_aircraft",
   {
-    icao24: text("icao24").primaryKey(), // Mode S hex, lowercase
+    id: uuid("id").primaryKey().defaultRandom(),
+    icao24: text("icao24").unique(), // Mode S hex, lowercase when available
     registration: text("registration"), // e.g. G-ABCD, VP-BXX, C-FABC
+    serialNumber: text("serial_number"),
+    source: text("source").notNull().default("OpenSky"),
+    maxPassengers: integer("max_passengers"),
+    saleDate: text("sale_date"),
+    saleCurrency: text("sale_currency"),
+    saleCents: bigint("sale_cents", { mode: "number" }),
     manufacturer: text("manufacturer"),
     model: text("model"),
     typecode: text("typecode"), // e.g. GLF5, A320
@@ -291,13 +343,12 @@ export const worldAircraft = pgTable(
     index("world_reg_idx").on(t.registration),
     index("world_country_idx").on(t.country),
     index("world_model_idx").on(t.model),
+    uniqueIndex("world_source_registration").on(t.source, t.registration).where(sql`${t.icao24} is null`),
   ],
 );
 
 // ============================================================
-// MODULE 02 — Flight activity signals.
-// Watched aircraft + observed activity. Utilization drop-off is
-// the #1 "owner may be ready to sell" prospecting signal.
+// Flight activity signals are observations, not evidence of a sale.
 // ============================================================
 
 export const aircraftWatch = pgTable(
@@ -308,19 +359,21 @@ export const aircraftWatch = pgTable(
       .notNull()
       .references(() => organizations.id),
     nNumber: text("n_number").notNull(),
-    icao24: text("icao24").notNull(), // Mode S hex, lowercase — ADS-B key
+    icao24: text("icao24"), // Null for registry-only watches without an ADS-B key
     label: text("label"), // e.g. "GULFSTREAM G550 · S/N 5436"
     createdAt: timestamp("created_at").notNull().defaultNow(),
   },
   (t) => [
     index("watch_org_idx").on(t.organizationId),
     index("watch_icao_idx").on(t.icao24),
+    uniqueIndex("watch_org_icao_unique").on(t.organizationId, t.icao24),
+    uniqueIndex("watch_org_registration_unique").on(t.organizationId, t.nNumber).where(sql`${t.icao24} is null`),
   ],
 );
 
 // Observed flight activity per airframe. Two sources:
 //  - "opensky-live": anonymous state pings, merged into flight windows
-//  - "opensky-history": backfilled flights (requires free OpenSky OAuth creds)
+//  - "opensky-history": backfilled flights (requires licensed access)
 export const flightActivity = pgTable(
   "flight_activity",
   {
@@ -331,10 +384,19 @@ export const flightActivity = pgTable(
     callsign: text("callsign"),
     depAirport: text("dep_airport"),
     arrAirport: text("arr_airport"),
-    source: text("source").notNull(), // opensky-live | opensky-history
+    source: text("source").notNull(), // opensky-live | opensky-history | sample
   },
-  (t) => [index("activity_icao_idx").on(t.icao24, t.lastSeen)],
+  (t) => [
+    index("activity_icao_idx").on(t.icao24, t.lastSeen),
+    index("activity_last_seen_idx").on(t.lastSeen),
+  ],
 );
+
+// First UTC day not yet checked, including airframes with no observed flights.
+export const flightHistoryProgress = pgTable("flight_history_progress", {
+  icao24: text("icao24").primaryKey(),
+  coveredThrough: timestamp("covered_through", { withTimezone: true }).notNull(),
+});
 
 // Provenance log — what data came from where, when.
 export const ingestRuns = pgTable("ingest_runs", {
@@ -342,6 +404,7 @@ export const ingestRuns = pgTable("ingest_runs", {
   source: text("source").notNull(), // "faa-registry"
   status: text("status").notNull().default("running"), // running | ok | failed
   rowCount: integer("row_count"),
+  publishedAt: timestamp("published_at", { withTimezone: true }),
   note: text("note"),
   startedAt: timestamp("started_at").notNull().defaultNow(),
   finishedAt: timestamp("finished_at"),
@@ -376,6 +439,61 @@ export const shareLinks = pgTable(
   ],
 );
 
+// ============================================================
+// MODULE 11 — E-signatures. Load an LOI into the system, send a
+// digital signature link to the client, and watch it come back
+// signed without anyone touching a printer. Documents can attach
+// to a pipeline deal; every signature request is a tokenized
+// public link with view + signature tracking, like share_links.
+// ============================================================
+
+export const documents = pgTable(
+  "documents",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id),
+    dealId: uuid("deal_id").references(() => deals.id),
+    title: text("title").notNull(), // e.g. "LOI — 2014 G550 N126HR"
+    fileName: text("file_name").notNull(),
+    mimeType: text("mime_type").notNull(), // application/pdf | text/plain
+    fileData: text("file_data").notNull(), // base64 — LOIs are small
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+  },
+  (t) => [index("documents_org_idx").on(t.organizationId)],
+);
+
+export const signatureRequests = pgTable(
+  "signature_requests",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id),
+    documentId: uuid("document_id")
+      .notNull()
+      .references(() => documents.id),
+    token: text("token").notNull().unique(), // URL-safe random id
+    signerName: text("signer_name").notNull(),
+    signerEmail: text("signer_email"),
+    message: text("message"), // broker's note shown on the signing page
+    status: text("status").notNull().default("pending"), // pending | signed | revoked
+    signatureData: text("signature_data"), // data-URL PNG drawn by the signer
+    signedName: text("signed_name"), // typed legal name at signing
+    signedAt: timestamp("signed_at"),
+    signedDocumentHash: text("signed_document_hash"),
+    consentVersion: text("consent_version"),
+    views: integer("views").notNull().default(0),
+    lastViewedAt: timestamp("last_viewed_at"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+  },
+  (t) => [
+    index("sig_req_org_idx").on(t.organizationId, t.status),
+    index("sig_req_doc_idx").on(t.documentId),
+  ],
+);
+
 // The broker's inventory — aircraft they represent for sale (or are
 // hunting for a buyer). Specs come from the registry by tail number;
 // nothing is typed twice.
@@ -390,6 +508,8 @@ export const listings = pgTable(
     kind: text("kind").notNull().default("sale"), // sale | acquisition
     status: text("status").notNull().default("active"), // active | under-contract | sold | off-market
     askingUsd: bigint("asking_usd", { mode: "number" }),
+    askConfirmedAt: timestamp("ask_confirmed_at", { withTimezone: true }),
+    askSource: text("ask_source"),
     notes: text("notes"), // broker's private notes
     createdAt: timestamp("created_at").notNull().defaultNow(),
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
@@ -397,5 +517,40 @@ export const listings = pgTable(
   (t) => [
     index("listings_org_idx").on(t.organizationId, t.status),
     index("listings_n_idx").on(t.nNumber),
+    uniqueIndex("listings_active_unique").on(t.organizationId, t.nNumber)
+      .where(sql`${t.status} = 'active'`),
+  ],
+);
+
+// ============================================================
+// MODULE 11 — Market comps. Real market observations (sold prices
+// and asking prices from Controller, JETNET/AMSTAT exports, VREF,
+// broker reports) that ground the valuation engine. Each row is
+// one observed price for one aircraft type at one point in time.
+// ============================================================
+
+export const marketComps = pgTable(
+  "market_comps",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id),
+    make: text("make").notNull(),
+    model: text("model").notNull(),
+    yearMfr: integer("year_mfr"),
+    priceUsd: bigint("price_usd", { mode: "number" }).notNull(),
+    priceType: text("price_type").notNull().default("asking"), // asking | sold
+    source: text("source").notNull().default("manual"), // controller | jetnet | amstat | vref | broker-report | manual
+    sourceRef: text("source_ref"), // listing URL, report ID, serial…
+    totalTimeHours: integer("total_time_hours"), // airframe TT if known
+    observedAt: timestamp("observed_at").notNull(), // when the price was seen/closed
+    notes: text("notes"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+  },
+  (t) => [
+    index("comps_type_idx").on(t.make, t.model),
+    index("comps_observed_idx").on(t.observedAt),
+    index("comps_org_idx").on(t.organizationId),
   ],
 );

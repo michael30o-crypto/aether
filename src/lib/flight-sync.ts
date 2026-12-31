@@ -1,10 +1,11 @@
-import { and, eq, gte, ilike, inArray, sql } from "drizzle-orm";
+import { and, eq, gte, ilike, inArray, isNotNull, sql } from "drizzle-orm";
 import { db, schema } from "@/db";
+import { dataMode, requireOpenSky } from "./data-mode";
 
 /**
  * Flight activity sync — FULL-SKY mode.
  *
- * 1. LIVE (anonymous, always works): one OpenSky /states/all call returns
+ * 1. LIVE (subject to coverage and quota): one OpenSky /states/all call returns
  *    every aircraft transmitting worldwide (~8-10K at any moment). We join
  *    that against the entire FAA registry locally (via Mode S hex) and log
  *    activity for EVERY US-registered aircraft seen — not just the watchlist.
@@ -12,9 +13,7 @@ import { db, schema } from "@/db";
  *    whole market. "Which jets stopped flying?" becomes a database query.
  *
  * 2. HISTORY (optional): OpenSky /flights/aircraft backfills the last 30 days
- *    for WATCHED airframes. Requires free OpenSky account credentials in
- *    OPENSKY_CLIENT_ID / OPENSKY_CLIENT_SECRET. Verified Aug 2026: this
- *    endpoint returns 403 without auth.
+ *    for watched airframes. Requires an authorized account and credentials.
  */
 
 const API = "https://opensky-network.org/api";
@@ -32,9 +31,11 @@ type LiveState = {
 async function getToken(): Promise<string | null> {
   const id = process.env.OPENSKY_CLIENT_ID;
   const secret = process.env.OPENSKY_CLIENT_SECRET;
-  if (!id || !secret) return null;
+  if (!id && !secret) return null;
+  if (!id || !secret) throw new Error("Configure both OpenSky credentials for history, or neither.");
   const res = await fetch(TOKEN_URL, {
     method: "POST",
+    signal: AbortSignal.timeout(12_000),
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
       grant_type: "client_credentials",
@@ -43,16 +44,18 @@ async function getToken(): Promise<string | null> {
     }),
   });
   if (!res.ok) throw new Error(`OpenSky auth failed: HTTP ${res.status}`);
-  const json = (await res.json()) as { access_token: string };
+  const json: { access_token?: string } = await res.json();
+  if (!json.access_token || typeof json.access_token !== "string") throw new Error("OpenSky did not return a token.");
   return json.access_token;
 }
 
 /** Fetch the entire live sky in one call (anonymous-friendly). */
 async function fetchFullSky(): Promise<LiveState[]> {
-  const res = await fetch(`${API}/states/all`);
+  const res = await fetch(`${API}/states/all`, { signal: AbortSignal.timeout(30_000) });
   if (!res.ok) throw new Error(`OpenSky states failed: HTTP ${res.status}`);
   const json = (await res.json()) as { states: unknown[][] | null };
-  return (json.states ?? []).map((s) => ({
+  if (!json.states?.length) throw new Error("OpenSky returned no observations.");
+  return json.states.map((s) => ({
     icao24: String(s[0]).toLowerCase(),
     callsign: s[1] ? String(s[1]).trim() || null : null,
     onGround: Boolean(s[8]),
@@ -90,7 +93,7 @@ async function matchWorld(icaos: string[]): Promise<Set<string>> {
       .select({ icao: schema.worldAircraft.icao24 })
       .from(schema.worldAircraft)
       .where(inArray(schema.worldAircraft.icao24, part));
-    for (const r of rows) matched.add(r.icao);
+    for (const r of rows) if (r.icao) matched.add(r.icao);
   }
   return matched;
 }
@@ -163,7 +166,6 @@ async function recordObservations(
 // run so a 30-min auto-sync spends the daily quota gradually.
 const HISTORY_DAYS = 30;
 const HISTORY_CALL_BUDGET = 60; // per sync run (~240 credits of the 4000/day quota)
-const backfillCoveredThrough = new Map<string, number>();
 
 class RateLimitError extends Error {
   constructor() {
@@ -173,38 +175,25 @@ class RateLimitError extends Error {
 
 async function backfillHistory(
   icao24: string,
+  coveredThrough: Date | null,
   token: string,
   budget: { calls: number },
 ): Promise<number> {
   const nowS = Math.floor(Date.now() / 1000);
   const ceiling = nowS - (nowS % 86400); // last UTC midnight — no data beyond this
-  const covered = backfillCoveredThrough.get(icao24) ?? 0;
+  const covered = coveredThrough ? coveredThrough.getTime() / 1000 : 0;
   if (covered >= ceiling) return 0;
 
-  // Resume after the newest flight we already stored, else go back 30 days.
-  const [latest] = await db
-    .select({ lastSeen: sql<string | null>`max(${schema.flightActivity.lastSeen})` })
-    .from(schema.flightActivity)
-    .where(
-      and(
-        eq(schema.flightActivity.icao24, icao24),
-        eq(schema.flightActivity.source, "opensky-history"),
-      ),
-    );
-  const resumeFrom = latest?.lastSeen
-    ? Math.floor(new Date(latest.lastSeen).getTime() / 1000) + 1
-    : 0;
-  const from = Math.max(nowS - HISTORY_DAYS * 86400, resumeFrom, covered);
-  let day = from - (from % 86400); // align to UTC midnight → 4 credits per call
+  let day = Math.max(ceiling - HISTORY_DAYS * 86400, covered);
 
   let added = 0;
   while (day < ceiling) {
     if (budget.calls <= 0) return added; // spend the rest next run
     budget.calls--;
-    const end = Math.min(day + 86340, ceiling); // stay inside one UTC day
+    const end = day + 86399;
     const res = await fetch(
       `${API}/flights/aircraft?icao24=${icao24}&begin=${day}&end=${end}`,
-      { headers: { Authorization: `Bearer ${token}` } },
+      { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(12_000) },
     );
     if (res.status === 429) throw new RateLimitError();
     if (res.status !== 404) {
@@ -221,7 +210,11 @@ async function backfillHistory(
       added += await storeHistoryFlights(icao24, flights);
     }
     day += 86400;
-    backfillCoveredThrough.set(icao24, Math.min(day, ceiling));
+    const progress = schema.flightHistoryProgress;
+    const next = new Date(day * 1000);
+    await db.insert(progress).values({ icao24, coveredThrough: next }).onConflictDoUpdate({
+      target: progress.icao24, set: { coveredThrough: next },
+    });
   }
   return added;
 }
@@ -274,21 +267,32 @@ export type SyncResult = {
   watched: number;
   historyFlights: number;
   historyEnabled: boolean;
+  historyErrors: number;
 };
 
 export async function syncFlights(): Promise<SyncResult> {
-  const watched = await db
-    .selectDistinct({ icao24: schema.aircraftWatch.icao24 })
-    .from(schema.aircraftWatch);
-  const watchedIcaos = watched.map((w) => w.icao24);
-  const now = new Date();
-
-  const [run] = await db
-    .insert(schema.ingestRuns)
-    .values({ source: "flight-sync" })
-    .returning();
+  requireOpenSky();
+  const runs = schema.ingestRuns;
+  // Only hold the lock while claiming a run, never during network calls.
+  const run = await db.transaction(async (tx) => {
+    await tx.execute(sql`lock table ingest_runs in share row exclusive mode`);
+    const running = and(eq(runs.source, "flight-sync"), eq(runs.status, "running"));
+    await tx.update(runs).set({ status: "failed", finishedAt: new Date(), note: "Sync timed out." })
+      .where(and(running, sql`${runs.startedAt} < now() - interval '30 minutes'`));
+    const [existing] = await tx.select({ id: runs.id }).from(runs).where(running).limit(1);
+    if (existing) throw new Error("A flight sync is already in progress.");
+    const [claim] = await tx.insert(runs).values({ source: "flight-sync" }).returning();
+    return claim;
+  });
 
   try {
+    const w = schema.aircraftWatch;
+    const progress = schema.flightHistoryProgress;
+    const watched = await db.selectDistinct({ icao24: w.icao24, coveredThrough: progress.coveredThrough })
+      .from(w).leftJoin(progress, eq(w.icao24, progress.icao24))
+      .where(isNotNull(w.icao24))
+      .orderBy(sql`${progress.coveredThrough} asc nulls first`, w.icao24);
+    const now = new Date();
     // Full sky → join against the whole FAA registry locally, then match
     // the remainder against the worldwide registry (~520K aircraft).
     const sky = await fetchFullSky();
@@ -309,13 +313,15 @@ export async function syncFlights(): Promise<SyncResult> {
     let historyErrors = 0;
     if (token) {
       const budget = { calls: HISTORY_CALL_BUDGET };
-      for (const icao of watchedIcaos) {
+      for (const { icao24, coveredThrough } of watched) {
+        if (!icao24) continue;
+        if (!budget.calls) break;
         try {
-          historyFlights += await backfillHistory(icao, token, budget);
+          historyFlights += await backfillHistory(icao24, coveredThrough, token, budget);
         } catch (err) {
           // History is best-effort — never let it kill live recording.
           historyErrors++;
-          console.error(`[flight-sync] history backfill failed for ${icao}:`, err);
+          console.error("[flight-sync] history backfill failed", err instanceof Error ? err.name : "Unknown error");
           if (err instanceof RateLimitError) break; // quota gone — stop for this run
         }
       }
@@ -327,25 +333,26 @@ export async function syncFlights(): Promise<SyncResult> {
       worldMatched: worldStates.length,
       sessionsExtended: updated,
       sessionsOpened: created,
-      watched: watchedIcaos.length,
+      watched: watched.length,
       historyFlights,
       historyEnabled: token !== null,
+      historyErrors,
     };
     await db
       .update(schema.ingestRuns)
       .set({
-        status: "ok",
+        status: historyErrors ? "partial" : "ok",
         rowCount: usStates.length + worldStates.length + historyFlights,
         finishedAt: new Date(),
         note: `${sky.length} in the sky, ${usStates.length} matched US registry + ${worldStates.length} worldwide (${created} new sessions, ${updated} extended), ${historyFlights} history flights${historyErrors ? ` (${historyErrors} history errors)` : ""}${token ? "" : " (history off: no OpenSky creds)"}`,
       })
-      .where(eq(schema.ingestRuns.id, run.id));
+      .where(and(eq(runs.id, run.id), eq(runs.status, "running")));
     return result;
   } catch (err) {
-    await db
-      .update(schema.ingestRuns)
-      .set({ status: "failed", finishedAt: new Date(), note: String(err) })
-      .where(eq(schema.ingestRuns.id, run.id));
+    const status = err instanceof Error && err.message.match(/^OpenSky (?:states|auth) failed: HTTP (\d{3})$/);
+    const note = status ? `OpenSky returned HTTP ${status[1]}.` : "Sync failed. Check the worker and database.";
+    await db.update(runs).set({ status: "failed", finishedAt: new Date(), note })
+      .where(and(eq(runs.id, run.id), eq(runs.status, "running")));
     throw err;
   }
 }
@@ -353,8 +360,13 @@ export async function syncFlights(): Promise<SyncResult> {
 export type AircraftSignal = {
   watchId: string;
   nNumber: string;
-  icao24: string;
+  icao24: string | null;
   label: string | null;
+  owner: string | null;
+  model: string | null;
+  year: number | null;
+  askingUsd: number | null;
+  usRegistration: boolean;
   lastSeen: Date | null;
   activity30d: number;
   daysQuiet: number | null;
@@ -362,20 +374,33 @@ export type AircraftSignal = {
 };
 
 export async function computeSignals(orgId: string): Promise<AircraftSignal[]> {
+  const r = schema.faaRegistrations;
+  const a = schema.faaAircraftRef;
+  const l = schema.listings;
   const rows = await db
     .select({
       watchId: schema.aircraftWatch.id,
       nNumber: schema.aircraftWatch.nNumber,
       icao24: schema.aircraftWatch.icao24,
       label: schema.aircraftWatch.label,
+      registration: r.nNumber,
+      owner: r.registrantName,
+      model: a.model,
+      year: r.yearMfr,
+      askingUsd: l.askingUsd,
       // epoch seconds — avoids naive-timestamp/local-time parsing bugs
       lastSeenEpoch: sql<number | null>`extract(epoch from max(${schema.flightActivity.lastSeen}))::double precision`,
       activity30d: sql<number>`count(${schema.flightActivity.id}) filter (where ${schema.flightActivity.lastSeen} > now() - interval '30 days')::int`,
     })
     .from(schema.aircraftWatch)
+    .leftJoin(r, and(eq(r.nNumber, schema.aircraftWatch.nNumber),
+      eq(sql`lower(trim(${r.modeSCodeHex}))`, schema.aircraftWatch.icao24)))
+    .leftJoin(a, eq(a.code, r.mfrMdlCode))
+    .leftJoin(l, and(eq(l.nNumber, r.nNumber), eq(l.organizationId, orgId),
+      eq(l.kind, "sale"), eq(l.status, "active")))
     .leftJoin(
       schema.flightActivity,
-      eq(schema.flightActivity.icao24, schema.aircraftWatch.icao24),
+      dataMode() === "registry" ? sql`false` : eq(schema.flightActivity.icao24, schema.aircraftWatch.icao24),
     )
     .where(eq(schema.aircraftWatch.organizationId, orgId))
     .groupBy(
@@ -383,6 +408,7 @@ export async function computeSignals(orgId: string): Promise<AircraftSignal[]> {
       schema.aircraftWatch.nNumber,
       schema.aircraftWatch.icao24,
       schema.aircraftWatch.label,
+      r.nNumber, r.registrantName, a.model, r.yearMfr, l.askingUsd,
     );
 
   return rows.map((r) => {
@@ -401,6 +427,11 @@ export async function computeSignals(orgId: string): Promise<AircraftSignal[]> {
       nNumber: r.nNumber,
       icao24: r.icao24,
       label: r.label,
+      usRegistration: r.registration != null,
+      owner: r.owner,
+      model: r.model,
+      year: r.year,
+      askingUsd: r.askingUsd,
       activity30d: r.activity30d,
       lastSeen,
       daysQuiet,
@@ -411,6 +442,7 @@ export async function computeSignals(orgId: string): Promise<AircraftSignal[]> {
 
 /** Whole-market coverage stats from full-sky syncs. */
 export async function fleetStats() {
+  if (dataMode() === "registry") return { seen24h: 0, seenTotal: 0 };
   const [row] = await db
     .select({
       seen24h: sql<number>`count(distinct ${schema.flightActivity.icao24}) filter (where ${schema.flightActivity.lastSeen} > now() - interval '24 hours')::int`,

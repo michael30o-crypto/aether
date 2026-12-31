@@ -1,317 +1,191 @@
-import { and, eq, ilike, ne, or, sql, type SQL } from "drizzle-orm";
+import Link from "next/link";
+import { and, asc, eq, getTableColumns, ilike, or, sql, type SQL } from "drizzle-orm";
+import { ArrowRight, Plane, Search } from "lucide-react";
 import { db, schema } from "@/db";
+import { requireSession } from "@/lib/session";
+import { dataMode } from "@/lib/data-mode";
+import { containsText as contains, identifyModel, makeFilter, modelFilter } from "@/lib/aircraft-models";
+import { domesticFields, internationalFields } from "@/lib/clients";
+import { countryFilter, coverageGroups, internationalRecords, registrationFilter, registryCoverage, transferLabel, worldKey } from "@/lib/international";
+import { ActionForm } from "@/components/Feedback";
+import PageHeader from "@/components/PageHeader";
+import { CountryField, RegisterCredits, RegisterSource } from "@/components/RegistryCoverage";
 import { addToContacts, addToWatch, addWorldToWatch } from "./actions";
+import Filters from "./Filters";
 
 export const dynamic = "force-dynamic";
+export const metadata = { title: "Aircraft registry" };
 
-const REGISTRANT_TYPE: Record<string, string> = {
-  "1": "Individual",
-  "2": "Partnership",
-  "3": "Corporation",
-  "4": "Co-Owned",
-  "5": "Government",
-  "7": "LLC",
-  "8": "Non-Citizen Corp",
-  "9": "Non-Citizen Co-Owned",
-};
+const fields = [
+  ["name", "Owner or operator", "Registered name"],
+  ["make", "Make", "Gulfstream"],
+  ["model", "Model", "G550"],
+  ["state", "US state", "FL"],
+  ["country", "Country or region", ""],
+] as const;
+const pageSize = 25;
 
-type Search = {
-  name?: string;
-  make?: string;
-  model?: string;
-  state?: string;
-  country?: string;
-};
-
-async function search(params: Search) {
-  const filters: SQL[] = [];
-  if (params.name)
-    filters.push(ilike(schema.faaRegistrations.registrantName, `%${params.name}%`));
-  if (params.state)
-    filters.push(eq(schema.faaRegistrations.state, params.state.toUpperCase()));
-  if (params.make) filters.push(ilike(schema.faaAircraftRef.make, `%${params.make}%`));
-  if (params.model)
-    filters.push(ilike(schema.faaAircraftRef.model, `%${params.model}%`));
-
-  return db
-    .select({
-      nNumber: schema.faaRegistrations.nNumber,
-      serialNumber: schema.faaRegistrations.serialNumber,
-      yearMfr: schema.faaRegistrations.yearMfr,
-      registrantType: schema.faaRegistrations.registrantType,
-      registrantName: schema.faaRegistrations.registrantName,
-      city: schema.faaRegistrations.city,
-      state: schema.faaRegistrations.state,
-      lastActionDate: schema.faaRegistrations.lastActionDate,
-      modeSCodeHex: schema.faaRegistrations.modeSCodeHex,
-      make: schema.faaAircraftRef.make,
-      model: schema.faaAircraftRef.model,
-    })
-    .from(schema.faaRegistrations)
-    .innerJoin(
-      schema.faaAircraftRef,
-      eq(schema.faaRegistrations.mfrMdlCode, schema.faaAircraftRef.code),
-    )
-    .where(filters.length ? and(...filters) : sql`true`)
-    .limit(50);
-}
-
-/** Worldwide registry search (OpenSky metadata, non-US — FAA covers the US). */
-async function searchWorld(params: Search) {
-  const filters: SQL[] = [
-    ne(schema.worldAircraft.country, "United States"),
-  ];
-  if (params.name) {
-    const f = or(
-      ilike(schema.worldAircraft.owner, `%${params.name}%`),
-      ilike(schema.worldAircraft.operator, `%${params.name}%`),
-    );
-    if (f) filters.push(f);
-  }
-  if (params.make)
-    filters.push(ilike(schema.worldAircraft.manufacturer, `%${params.make}%`));
-  if (params.model) {
-    const f = or(
-      ilike(schema.worldAircraft.model, `%${params.model}%`),
-      ilike(schema.worldAircraft.typecode, `%${params.model}%`),
-    );
-    if (f) filters.push(f);
-  }
-  if (params.country)
-    filters.push(ilike(schema.worldAircraft.country, `%${params.country}%`));
-
-  return db
-    .select()
-    .from(schema.worldAircraft)
-    .where(and(...filters))
-    .limit(50);
-}
-
-function fmtDate(d: string | null) {
-  if (!d || d.length !== 8) return "—";
-  return `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}`;
-}
-
-export default async function Registry({
-  searchParams,
-}: {
-  searchParams: Promise<Search>;
+export default async function Registry({ searchParams }: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
+  await requireSession();
+  const mode = dataMode();
   const params = await searchParams;
-  const hasQuery = Boolean(
-    params.name || params.make || params.model || params.state || params.country,
-  );
-  // US-state filter is FAA-only; country filter is world-only.
-  const rows = hasQuery && !params.country ? await search(params) : [];
-  const worldRows =
-    hasQuery && !params.state && (params.name || params.make || params.model || params.country)
-      ? await searchWorld(params)
-      : [];
-
+  const read = (name: string) => {
+    const value = params[name];
+    return typeof value === "string" ? value.trim().slice(0, 100) : "";
+  };
+  const q = read("q");
+  const tail = q.toUpperCase().replace(/^N(?=\d)/, "");
+  const name = read("name");
+  const make = read("make");
+  const model = read("model");
+  const state = read("state").toUpperCase();
+  const country = read("country");
+  const count = fields.filter(([key]) => read(key)).length;
+  const page = /^\d{1,6}$/.test(read("page")) ? Math.max(1, Number(read("page"))) : 1;
+  const buildUrl = (next: number) => {
+    const query = new URLSearchParams({ page: String(next) });
+    for (const key of ["q", ...fields.map(f => f[0])]) if (read(key)) query.set(key, read(key));
+    return `/registry?${query}`;
+  };
+  const reg = schema.faaRegistrations;
+  const ref = schema.faaAircraftRef;
+  const world = schema.worldAircraft;
+  const us: (SQL | undefined)[] = [
+    q ? or(eq(reg.nNumber, tail), ilike(reg.serialNumber, contains(q)),
+      ilike(reg.registrantName, contains(q)), makeFilter(domesticFields, q), modelFilter(domesticFields, q)) : undefined,
+    name ? ilike(reg.registrantName, contains(name)) : undefined,
+    state ? eq(reg.state, state) : undefined,
+    make ? makeFilter(domesticFields, make) : undefined,
+    model ? modelFilter(domesticFields, model) : undefined,
+  ];
+  const outside = [
+    internationalRecords(),
+    q ? or(registrationFilter(q), ilike(world.serialNumber, contains(q)), ilike(world.operator, contains(q)), ilike(world.owner, contains(q)),
+      makeFilter(internationalFields, q), modelFilter(internationalFields, q), eq(world.icao24, q.toLowerCase())) : undefined,
+    name ? or(ilike(world.owner, contains(name)), ilike(world.operator, contains(name))) : undefined,
+    make ? makeFilter(internationalFields, make) : undefined,
+    model ? or(modelFilter(internationalFields, model), ilike(world.typecode, contains(model))) : undefined,
+    country ? countryFilter(country, true) : undefined,
+  ];
+  const [rows, others, { runs, registers }] = await Promise.all([
+    country ? [] : db.select({
+      tail: reg.nNumber, serial: reg.serialNumber, year: reg.yearMfr, owner: reg.registrantName,
+      city: reg.city, state: reg.state, lastAction: reg.lastActionDate, code: reg.modeSCodeHex,
+      make: ref.make, model: ref.model,
+    }).from(reg).leftJoin(ref, eq(reg.mfrMdlCode, ref.code)).where(and(...us))
+      .orderBy(...(q ? [sql`case when ${reg.nNumber} = ${tail} then 0 else 1 end`] : []), asc(reg.nNumber))
+      .limit(pageSize + 1).offset((page - 1) * pageSize),
+    state || !(q || count) ? [] : db.select({ ...getTableColumns(world), total: sql<number>`(count(*) over())::int` })
+      .from(world).where(and(...outside))
+      .orderBy(worldKey).limit(pageSize + 1).offset((page - 1) * pageSize),
+    registryCoverage(),
+  ]);
+  const snapshot = runs.find((r) => r.source === "faa-registry");
+  const more = rows.length > pageSize || others.length > pageSize;
   return (
     <div>
-      <div className="flex items-baseline justify-between mb-6">
-        <h1 className="text-xl font-semibold">Registry</h1>
-        <span className="text-xs text-dim font-mono">
-          FAA registry + worldwide Mode S database · public record
-        </span>
-      </div>
-
-      <form className="grid grid-cols-2 lg:grid-cols-6 gap-3 mb-6" method="GET">
-        {(
-          [
-            ["name", "Owner name", params.name],
-            ["make", "Make (e.g. GULFSTREAM)", params.make],
-            ["model", "Model (e.g. G550)", params.model],
-            ["state", "US state (e.g. FL)", params.state],
-            ["country", "Country (e.g. Germany)", params.country],
-          ] as const
-        ).map(([key, placeholder, value]) => (
-          <input
-            key={key}
-            name={key}
-            defaultValue={value ?? ""}
-            placeholder={placeholder}
-            className="rounded border border-line bg-panel px-3 py-2 text-sm text-ink placeholder:text-dim focus:border-acc focus:outline-none"
-          />
-        ))}
-        <button
-          type="submit"
-          className="rounded border border-acc/40 bg-acc/10 px-4 py-2 text-sm text-acc2 hover:bg-acc/20 transition-colors"
-        >
-          Search
-        </button>
+      <PageHeader title="Aircraft registry" description={mode === "sample" ? "Explore fictional aircraft by registration, serial, owner or model."
+        : mode === "opensky" ? "Search national registers and licensed OpenSky metadata." : "Search by registration, serial or model. US registrants are searchable where published."}
+        actions={mode === "registry" ? <Link className="secondary-button" href="/clients">Buyer matching <ArrowRight /></Link>
+          : <Link className="secondary-button" href="/prospect?tab=intel">Market scan <ArrowRight /></Link>} />
+      {snapshot && <p className="hint mb-3">FAA · {snapshot.rows?.toLocaleString("en-US")} US records · Snapshot {(snapshot.published ?? snapshot.at)?.toISOString().slice(0, 10)} · Not a list of aircraft for sale.</p>}
+      <RegisterCredits registers={registers} expanded={read("show") === "sources"} />
+      <form method="get" className="finder surface">
+        <input aria-label="Aircraft search" name="q" type="search" maxLength={100} defaultValue={q}
+          placeholder="Registration, serial, owner or model" />
+        <Filters count={count}>
+          {fields.map(([key, label, placeholder]) => key === "country"
+            ? <CountryField key={key} name={key} value={country} registers={registers} />
+            : <label key={key}>{label}
+            <input name={key} placeholder={placeholder} defaultValue={read(key)} maxLength={key === "state" ? 2 : 100} />
+          </label>)}
+          <p className="hint full">Use a state for US results or a country or region for international results, not both.</p>
+          <button className="primary-button">Apply filters</button>
+        </Filters>
+        <button className="primary-button"><Search />Search</button>
       </form>
-
-      {!hasQuery && (
-        <div className="text-sm text-mut">
-          Try:{" "}
-          {[
-            ["GULFSTREAM owners", "/registry?make=GULFSTREAM"],
-            ["BOMBARDIER in Florida", "/registry?make=BOMBARDIER&state=FL"],
-            ["G550 fleet", "/registry?model=G550"],
-            ["G650s in the UAE", "/registry?model=G650&country=United Arab Emirates"],
-            ["German Gulfstreams", "/registry?make=GULFSTREAM&country=Germany"],
-          ].map(([label, href], i) => (
-            <span key={href}>
-              {i > 0 && " · "}
-              <a href={href} className="text-acc hover:text-acc2">
-                {label}
-              </a>
-            </span>
+      <div className="toolbar">
+        {q || count ? (
+          <>
+            <Link className="text-link" href="/registry">Clear search</Link>
+            {fields.map(([key, title]) => read(key) && <span className="badge" key={key}>{title}: {read(key)}</span>)}
+          </>
+        ) : <>
+          <span className="hint">Quick searches</span>
+          <Link className="control" href="/registry?make=GULFSTREAM">Gulfstream</Link>
+          <Link className="control" href="/registry?make=BOMBARDIER&state=FL">Bombardier · Florida</Link>
+          <Link className="control" href="/registry?make=DASSAULT">Dassault</Link>
+          {coverageGroups(registers).map((g) => (
+            <Link key={g.value} className="control" href={`/registry?country=${encodeURIComponent(g.value)}`} prefetch={false}>{g.label}</Link>
           ))}
+        </>}
+      </div>
+      {!rows.length && !others.length && (
+        <div className="empty surface"><Plane />
+          <h2>{state && country ? "Choose a state or a country" : q || count ? "No matching aircraft" : "Registry not imported yet"}</h2>
+          <p>{q || count ? "Remove a filter or try the registered manufacturer name." : "A workspace operator needs to import aircraft records. You can still add contacts and deals."}</p>
+          <Link className="secondary-button" href={q || count ? "/registry" : "/contacts"}>{q || count ? "Reset search" : "Open contacts"}</Link>
         </div>
       )}
-
-      {hasQuery && !params.country && (
-        <div className="rounded-lg border border-line bg-panel overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="border-b border-line text-left text-[11px] uppercase tracking-wider text-mut">
-                {["Tail", "Aircraft", "S/N", "Year", "Registered owner", "Location", "Last action", ""].map(
-                  (h) => (
-                    <th key={h} className="px-4 py-3 font-medium">
-                      {h}
-                    </th>
-                  ),
-                )}
-              </tr>
-            </thead>
-            <tbody>
-              {rows.length === 0 && (
-                <tr>
-                  <td colSpan={8} className="px-4 py-8 text-center text-dim">
-                    No US matches. The registry uses uppercase manufacturer names.
-                  </td>
-                </tr>
-              )}
-              {rows.map((r) => (
-                <tr key={r.nNumber} className="border-b border-line/50 hover:bg-panel2">
-                  <td className="px-4 py-2.5 font-mono">
-                    <a
-                      href={`/registry/N${r.nNumber}`}
-                      className="text-acc hover:text-acc2 underline decoration-acc/30 underline-offset-2"
-                    >
-                      N{r.nNumber}
-                    </a>
-                  </td>
-                  <td className="px-4 py-2.5">
-                    {r.make} {r.model}
-                  </td>
-                  <td className="px-4 py-2.5 font-mono text-mut">{r.serialNumber}</td>
-                  <td className="px-4 py-2.5 text-mut">{r.yearMfr ?? "—"}</td>
-                  <td className="px-4 py-2.5">
-                    {r.registrantName ?? "—"}
-                    <span className="ml-2 text-[10px] text-dim">
-                      {REGISTRANT_TYPE[r.registrantType ?? ""] ?? ""}
-                    </span>
-                  </td>
-                  <td className="px-4 py-2.5 text-mut">
-                    {[r.city, r.state].filter(Boolean).join(", ") || "—"}
-                  </td>
-                  <td className="px-4 py-2.5 font-mono text-dim">
-                    {fmtDate(r.lastActionDate)}
-                  </td>
-                  <td className="px-4 py-2.5">
-                    <div className="flex gap-1.5">
-                      <form action={addToContacts}>
-                        <input type="hidden" name="nNumber" value={r.nNumber} />
-                        <button
-                          type="submit"
-                          className="rounded border border-good/40 px-2.5 py-1 text-xs text-good hover:bg-good/10 transition-colors"
-                        >
-                          + Contact
-                        </button>
-                      </form>
-                      {r.modeSCodeHex && (
-                        <form action={addToWatch}>
-                          <input type="hidden" name="nNumber" value={r.nNumber} />
-                          <button
-                            type="submit"
-                            className="rounded border border-acc/40 px-2.5 py-1 text-xs text-acc2 hover:bg-acc/10 transition-colors"
-                          >
-                            ◉ Watch
-                          </button>
-                        </form>
-                      )}
-                    </div>
-                  </td>
-
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {rows.length === 50 && (
-            <div className="px-4 py-2 text-xs text-dim border-t border-line">
-              Showing first 50 matches — narrow the search.
-            </div>
-          )}
-        </div>
-      )}
-
-      {worldRows.length > 0 && (
-        <div className="mt-6">
-          <div className="flex items-baseline justify-between mb-3">
-            <h2 className="text-sm font-semibold text-ink">
-              Worldwide registry · non-US
-            </h2>
-            <span className="text-xs text-dim font-mono">
-              OpenSky Mode S metadata · ~520K aircraft · country derived from
-              ICAO hex block
-            </span>
-          </div>
-          <div className="rounded-lg border border-line bg-panel overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="border-b border-line text-left text-[11px] uppercase tracking-wider text-mut">
-                  {["Reg", "Aircraft", "Type", "Operator", "Owner", "Country", "Built", ""].map(
-                    (h) => (
-                      <th key={h} className="px-4 py-3 font-medium">
-                        {h}
-                      </th>
-                    ),
-                  )}
-                </tr>
-              </thead>
-              <tbody>
-                {worldRows.map((r) => (
-                  <tr key={r.icao24} className="border-b border-line/50 hover:bg-panel2">
-                    <td className="px-4 py-2.5 font-mono text-acc2">
-                      {r.registration ?? r.icao24}
-                    </td>
-                    <td className="px-4 py-2.5">
-                      {[r.manufacturer, r.model].filter(Boolean).join(" ") || "—"}
-                    </td>
-                    <td className="px-4 py-2.5 font-mono text-mut">{r.typecode ?? "—"}</td>
-                    <td className="px-4 py-2.5 text-mut">{r.operator ?? "—"}</td>
-                    <td className="px-4 py-2.5">{r.owner ?? "—"}</td>
-                    <td className="px-4 py-2.5 text-mut">{r.country ?? "—"}</td>
-                    <td className="px-4 py-2.5 font-mono text-dim">
-                      {r.built ? r.built.slice(0, 4) : "—"}
-                    </td>
-                    <td className="px-4 py-2.5">
-                      <form action={addWorldToWatch}>
-                        <input type="hidden" name="icao24" value={r.icao24} />
-                        <button
-                          type="submit"
-                          className="rounded border border-acc/40 px-2.5 py-1 text-xs text-acc2 hover:bg-acc/10 transition-colors"
-                        >
-                          ◉ Watch
-                        </button>
-                      </form>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            {worldRows.length === 50 && (
-              <div className="px-4 py-2 text-xs text-dim border-t border-line">
-                Showing first 50 worldwide matches — narrow the search.
-              </div>
-            )}
-          </div>
-        </div>
-      )}
+      {!!rows.length && <section className="surface data-scroll">
+        <div className="panel-heading"><h2>US registry</h2><span className="hint">{mode === "sample" ? "Sample" : "FAA"} · Page {page}</span></div>
+        <table className="records" aria-label="US registry">
+          <thead><tr>{["Tail", "Aircraft", "Serial", "Year", "Registered owner", "Location", "Last action", "Actions"].map(h => <th key={h}>{h}</th>)}</tr></thead>
+          <tbody>{rows.slice(0, pageSize).map(row => {
+            const type = identifyModel(row.make, row.model, row.serial);
+            return (
+            <tr key={row.tail}>
+              <td><Link href={`/registry/N${row.tail}`} prefetch={false} className="text-link">N{row.tail}</Link></td>
+              <td data-label="Aircraft">{[row.make, type.name].filter(Boolean).join(" ") || "—"}
+                {type.serialRule && <small className="block text-warn">By serial · Verify variant</small>}
+              </td>
+              <td data-label="Serial">{row.serial || "—"}</td>
+              <td data-label="Year">{row.year ?? "—"}</td>
+              <td data-label="Owner">{row.owner ?? "—"}</td>
+              <td data-label="Location">{[row.city, row.state].filter(Boolean).join(", ") || "—"}</td>
+              <td data-label="Last action">{row.lastAction?.replace(/^(\d{4})(\d{2})(\d{2})$/, "$1-$2-$3") ?? "—"}</td>
+              <td><div className="actions">
+                {row.owner && <ActionForm action={addToContacts}><input type="hidden" name="nNumber" value={row.tail} /><button className="secondary-button">Add owner</button></ActionForm>}
+                {row.code && <ActionForm action={addToWatch}><input type="hidden" name="nNumber" value={row.tail} /><button className="secondary-button">Watch</button></ActionForm>}
+              </div></td>
+            </tr>
+          )})}</tbody>
+        </table>
+      </section>}
+      {!!others.length && <section className="surface data-scroll mt-4">
+        <div className="panel-heading"><h2>International registrations</h2><span className="hint">{others[0].total.toLocaleString("en-US")} found · Page {page}</span></div>
+        <table className="records" aria-label="Worldwide registry">
+          <thead><tr>{["Tail", "Aircraft", "Serial", "Registry", "Built", "Actions"].map(h => <th key={h}>{h}</th>)}</tr></thead>
+          <tbody>{others.slice(0, pageSize).map(row => {
+            const type = identifyModel(row.manufacturer, row.model || row.typecode, row.serialNumber);
+            return (
+            <tr key={row.id}>
+              <td>{row.registration ?? row.icao24}</td>
+              <td data-label="Aircraft"><div>{[row.manufacturer, type.name].filter(Boolean).join(" ") || "—"}
+                {type.serialRule && <small className="block text-warn">By serial · Verify variant</small>}
+                <small className="block text-mut">{[row.model, row.typecode, row.maxPassengers && `${row.maxPassengers} pax`].filter(Boolean).join(" · ")}</small>
+                {(row.operator || row.owner) && <small className="block text-mut">{[row.operator, row.owner].filter(Boolean).join(" · ")}</small>}
+                {row.saleCents && <small className="block text-warn">{transferLabel(row)} · Not an ask</small>}
+              </div></td>
+              <td data-label="Serial">{row.serialNumber ?? "—"}</td>
+              <td data-label="Country"><div>{row.country ?? "Not recorded"}
+                <small className="block text-mut"><RegisterSource source={row.source} registers={registers} /></small>
+              </div></td>
+              <td data-label="Built">{row.built?.slice(0,4) ?? "—"}</td>
+              <td><ActionForm action={addWorldToWatch}>
+                <input type="hidden" name="aircraftKey" value={row.icao24 ?? row.registration ?? ""} /><button className="secondary-button">Watch</button>
+              </ActionForm></td>
+            </tr>
+          )})}</tbody>
+        </table>
+      </section>}
+      {(page > 1 || more) && <nav className="actions mt-4" aria-label="Registry pages">
+        {page > 1 && <Link href={buildUrl(page - 1)} className="secondary-button">Previous</Link>}
+        <span className="hint">Page {page} · up to {pageSize} per registry</span>
+        {more && <Link href={buildUrl(page + 1)} prefetch={false} className="secondary-button">Next <ArrowRight /></Link>}
+      </nav>}
     </div>
   );
 }

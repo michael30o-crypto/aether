@@ -1,0 +1,41 @@
+{
+  "version": "7",
+  "dialect": "postgresql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1798256681157,
+      "tag": "0000_aether_baseline",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1798256734272,
+      "tag": "0001_beta_guards",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1798260807225,
+      "tag": "0002_buyer_contacts_and_history",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1798345037735,
+      "tag": "0003_registry_matching",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1798345939717,
+      "tag": "0004_international_registry",
+      "breakpoints": true
+    }
+  ]
+}
